@@ -1141,11 +1141,17 @@ async function syncPedidosAlServidor() {
               routeOrdenada: ordenoRuta,
             }),
           });
+          const cambioDuranteEnvio =
+            genAlEnviar !== pedidosGeneracion ||
+            revAlEnviar !== (pedidosLocalRev || cargarPedidosLocalRev());
           if (rutaResp && rutaResp.routeRevision != null) {
             const srv = Math.max(0, Math.floor(Number(rutaResp.routeRevision) || 0));
             if (srv > 0) guardarRutaLocalRev(Math.max(rutaLocalRev || cargarRutaLocalRev(), srv));
-            if (ordenoRuta) limpiarRutaOrdenPendiente(srv);
+            // Si seguiste moviendo pedidos mientras se enviaba, no se cierra el aviso:
+            // el siguiente envío manda el orden completo, no solo el primer cambio.
+            if (ordenoRuta && !cambioDuranteEnvio) limpiarRutaOrdenPendiente(srv);
           }
+          if (cambioDuranteEnvio) syncPedidosRepetir = true;
         }
       } catch (e) {
         if (e && e.code === 'STALE_ORDERS') {
@@ -1243,6 +1249,22 @@ function fijarPedidosEnMemoria(lista) {
  * Si no, el mensajero conserva el suyo: el servidor solo agrega pedidos nuevos
  * y quita los que ya no están asignados.
  */
+function secuenciaIdsRuta(lista) {
+  return (Array.isArray(lista) ? lista : [])
+    .map((p) => idAlmacenPedido(p))
+    .filter((id) => Number.isFinite(id) && id > 0);
+}
+
+function mismaSecuenciaRuta(a, b) {
+  const sa = secuenciaIdsRuta(a);
+  const sb = secuenciaIdsRuta(b);
+  if (sa.length !== sb.length) return false;
+  for (let i = 0; i < sa.length; i += 1) {
+    if (sa[i] !== sb[i]) return false;
+  }
+  return true;
+}
+
 function fusionarPedidosMensajeroConservandoOrden(delServidor, conservarObjetosLocales, aplicarOrdenServidor) {
   const remotos = deduplicarPedidosPorId(
     (Array.isArray(delServidor) ? delServidor : []).map(normalizarPedidoEnMemoria)
@@ -1364,7 +1386,10 @@ async function refrescarPedidosDesdeApi() {
     fusionarPedidosMensajeroConservandoOrden(delServidor, conservarLocal, aplicarOrdenServidor)
   );
   if (aplicarOrdenServidor) guardarRutaVistaRev(serverRutaRev);
-  if (conservarLocal && (localMasNuevo || hayPedidosSyncPendiente())) {
+  if (!aplicarOrdenServidor && !hayRutaOrdenPendiente() && !mismaSecuenciaRuta(pedidos, delServidor)) {
+    marcarRutaOrdenPendiente();
+  }
+  if (hayRutaOrdenPendiente() || (conservarLocal && (localMasNuevo || hayPedidosSyncPendiente()))) {
     await syncPedidosAlServidor();
     return;
   }

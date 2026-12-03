@@ -1687,19 +1687,26 @@ app.put(
     }
     if (req.body && req.body.routeOrdenada) {
       const asignados = await listarAsignadosMensajero(uid);
+      const asignadosSet = new Set(asignados.map((item) => item.rowId));
       const ordered = [];
       const seen = new Set();
-      for (const raw of orderIndex) {
-        const id = resolverFilaAsignada(asignados, raw);
-        if (id == null || seen.has(id)) continue;
-        seen.add(id);
-        ordered.push(id);
+      const push = (rowId) => {
+        if (rowId == null || seen.has(rowId) || !asignadosSet.has(rowId)) return;
+        seen.add(rowId);
+        ordered.push(rowId);
+      };
+      // El orden sale de la lista completa que mandó el mensajero, pedido por pedido
+      // (tienda + número). No se usa el número suelto: ese coincidía con otra fila
+      // y solo dejaba bien el primer pedido.
+      for (const raw of orders) {
+        if (!raw || typeof raw !== 'object') continue;
+        const existente = filaExistenteDePedido(raw, indice);
+        push(existente ? existente.rowId : null);
       }
-      for (const item of asignados) {
-        if (seen.has(item.rowId)) continue;
-        ordered.push(item.rowId);
-        seen.add(item.rowId);
+      if (ordered.length === 0) {
+        for (const raw of orderIndex) push(resolverFilaAsignada(asignados, raw));
       }
+      for (const item of asignados) push(item.rowId);
       await escribirRutaMensajero(uid, ordered);
       const rev = (await leerRutaRevMensajero(uid)) + 1;
       await escribirRutaRevMensajero(uid, rev);
