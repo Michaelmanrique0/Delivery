@@ -815,6 +815,54 @@ function bumpRutaLocalRev() {
   return guardarRutaLocalRev(rutaLocalRev + 1);
 }
 
+function claveRutaVista() {
+  const uid = sesionUsuario?.id || getAuthActiveUserId() || '0';
+  return `deliveryRutaVistaRev_v1_${uid}`;
+}
+
+function claveRutaOrdenPendiente() {
+  const uid = sesionUsuario?.id || getAuthActiveUserId() || '0';
+  return `deliveryRutaOrdenPendiente_v1_${uid}`;
+}
+
+function leerRutaVistaRev() {
+  try {
+    return Math.max(0, Math.floor(Number(localStorage.getItem(claveRutaVista()) || '0') || 0));
+  } catch (_e) {
+    return 0;
+  }
+}
+
+function guardarRutaVistaRev(n) {
+  const rev = Math.max(0, Math.floor(Number(n) || 0));
+  try {
+    localStorage.setItem(claveRutaVista(), String(rev));
+  } catch (_e) {}
+  return rev;
+}
+
+function hayRutaOrdenPendiente() {
+  try {
+    return localStorage.getItem(claveRutaOrdenPendiente()) === '1';
+  } catch (_e) {
+    return false;
+  }
+}
+
+function marcarRutaOrdenPendiente() {
+  if (!esSesionMensajero()) return;
+  try {
+    localStorage.setItem(claveRutaOrdenPendiente(), '1');
+  } catch (_e) {}
+}
+
+function limpiarRutaOrdenPendiente(rev) {
+  try {
+    localStorage.removeItem(claveRutaOrdenPendiente());
+  } catch (_e) {}
+  if (Number(rev) > 0) guardarRutaVistaRev(rev);
+}
+
 function hayPedidosSyncPendiente() {
   try {
     return localStorage.getItem(getPedidosSyncPendingKey()) === '1';
@@ -950,6 +998,7 @@ function flushSyncPedidosAlSalir() {
       orders,
       orderIndex: orders.map((p) => idAlmacenPedido(p)),
       routeRevision: rutaLocalRev || cargarRutaLocalRev(),
+      routeOrdenada: hayRutaOrdenPendiente(),
     });
     void fetch('/api/orders/messenger', {
       method: 'PUT',
@@ -1082,24 +1131,27 @@ async function syncPedidosAlServidor() {
     }
     if (resp && Array.isArray(resp.orders)) aplicarPedidosDesdeServidor(resp.orders);
   } else {
+          const ordenoRuta = hayRutaOrdenPendiente();
           const rutaResp = await apiJson('/api/orders/messenger', {
       method: 'PUT',
             body: JSON.stringify({
               orders,
               orderIndex,
               routeRevision: rutaLocalRev || cargarRutaLocalRev(),
+              routeOrdenada: ordenoRuta,
             }),
           });
           if (rutaResp && rutaResp.routeRevision != null) {
             const srv = Math.max(0, Math.floor(Number(rutaResp.routeRevision) || 0));
             if (srv > 0) guardarRutaLocalRev(Math.max(rutaLocalRev || cargarRutaLocalRev(), srv));
+            if (ordenoRuta) limpiarRutaOrdenPendiente(srv);
           }
         }
       } catch (e) {
         if (e && e.code === 'STALE_ORDERS') {
           try {
             const genAlLeer = pedidosGeneracion;
-            const data = await apiJson('/api/orders', { method: 'GET' });
+  const data = await apiJson('/api/orders', { method: 'GET' });
             if (genAlLeer !== pedidosGeneracion) return;
             aplicarPedidosDesdeServidor(data.orders);
             const srvRev = Number(e.lastRevision || data.clientRevision || 0) || 0;
@@ -1187,10 +1239,11 @@ function fijarPedidosEnMemoria(lista) {
 }
 
 /**
- * El mensajero conserva el orden de su ruta. El servidor solo aporta pedidos nuevos
- * y quita los que el admin ya eliminó. No reordena la lista local.
+ * Si el servidor tiene una ruta más nueva, se usa ese orden.
+ * Si no, el mensajero conserva el suyo: el servidor solo agrega pedidos nuevos
+ * y quita los que ya no están asignados.
  */
-function fusionarPedidosMensajeroConservandoOrden(delServidor, conservarObjetosLocales) {
+function fusionarPedidosMensajeroConservandoOrden(delServidor, conservarObjetosLocales, aplicarOrdenServidor) {
   const remotos = deduplicarPedidosPorId(
     (Array.isArray(delServidor) ? delServidor : []).map(normalizarPedidoEnMemoria)
   );
@@ -1203,6 +1256,23 @@ function fusionarPedidosMensajeroConservandoOrden(delServidor, conservarObjetosL
   const base = Array.isArray(pedidos) && pedidos.length > 0 ? pedidos : [];
   const vistos = new Set();
   const out = [];
+  if (aplicarOrdenServidor) {
+    const porLocal = new Map(base.map((p) => [claveFila(p), p]));
+    for (const remoto of remotos) {
+      const k = claveFila(remoto);
+      if (!k || vistos.has(k)) continue;
+      vistos.add(k);
+      const local = porLocal.get(k);
+      if (conservarObjetosLocales && local) {
+        const copia = normalizarPedidoEnMemoria({ ...local });
+        if (remoto.storageId) copia.storageId = remoto.storageId;
+        out.push(copia);
+      } else {
+        out.push(remoto);
+      }
+    }
+    return out.map(alinearNotificacionSiSiguePendiente);
+  }
   for (const p of base) {
     const k = claveFila(p);
     if (!k || vistos.has(k) || !porServidor.has(k)) continue;
@@ -1288,8 +1358,12 @@ async function refrescarPedidosDesdeApi() {
   const serverRutaRev = Math.max(0, Math.floor(Number(data.routeRevision || 0) || 0));
   const localRutaRev = rutaLocalRev || cargarRutaLocalRev();
   const localMasNuevo = serverAt > 0 && localAt > serverAt;
-  const conservarLocal = localMasNuevo || (edicionPedidosEnEstaSesion && localRutaRev > serverRutaRev);
-  fijarPedidosEnMemoria(fusionarPedidosMensajeroConservandoOrden(delServidor, conservarLocal));
+  const conservarLocal = localMasNuevo;
+  const aplicarOrdenServidor = !hayRutaOrdenPendiente() && serverRutaRev > leerRutaVistaRev();
+  fijarPedidosEnMemoria(
+    fusionarPedidosMensajeroConservandoOrden(delServidor, conservarLocal, aplicarOrdenServidor)
+  );
+  if (aplicarOrdenServidor) guardarRutaVistaRev(serverRutaRev);
   if (conservarLocal && (localMasNuevo || hayPedidosSyncPendiente())) {
     await syncPedidosAlServidor();
     return;
@@ -3591,7 +3665,6 @@ function guardarPedidos() {
   if (!sesionUsuario) return;
   marcarEdicionLocalPedidos();
   bumpPedidosLocalRev();
-  if (esSesionMensajero()) bumpRutaLocalRev();
   marcarPedidosSyncPendiente(true);
   if (syncPedidosEnCurso) {
     syncPedidosRepetir = true;
@@ -4201,10 +4274,10 @@ async function asignarActivosBulkDesdeBarra() {
     if (hayPedidosSyncPendiente()) await forzarSyncPedidosAhora();
     const activos = pedidosDeTiendaActiva().filter((p) => !p.entregado && !p.cancelado);
     const orderIds = activos.map((p) => idAlmacenPedido(p)).filter((id) => id > 0);
-    if (orderIds.length === 0) {
-      mostrarToast('No hay pedidos activos para asignar.', 'info');
-      return;
-    }
+  if (orderIds.length === 0) {
+    mostrarToast('No hay pedidos activos para asignar.', 'info');
+    return;
+  }
     const idsBulk = new Set(orderIds);
     for (const p of pedidos) {
       if (idsBulk.has(idAlmacenPedido(p))) p.assignedTo = String(uid);
@@ -4496,6 +4569,7 @@ function moverPedidoUnPasoEnOrdenActiva(pedidoId, delta) {
   void (async () => {
     if (!(await advertirSiAdminReordenaAsignados([pedidoId, targetId]))) return;
     if (moverPedidoPorId(pedidoId, targetId)) {
+      marcarRutaOrdenPendiente();
       guardarPedidos();
       renderPedidos();
       // Al cambiar el orden solo recalculamos la ruta; no recreamos marcadores ni reencuadramos el mapa.
@@ -4693,6 +4767,7 @@ async function aplicarReordenListaOrdenSegunY(listaOrden, clientY, draggedId) {
     }
   }
   if (ok) {
+    marcarRutaOrdenPendiente();
     guardarPedidos();
     renderPedidos();
     redibujarRutaDebounced(120);
@@ -4815,6 +4890,7 @@ async function ordenItemPointerEnd(e) {
   }
   restaurarItemTrasArrastreOrden(itemEl, lista);
   if (ok) {
+    marcarRutaOrdenPendiente();
     guardarPedidos();
     renderPedidos();
     redibujarRutaDebounced(120);
@@ -4900,6 +4976,7 @@ async function handleDrop(e) {
     (await advertirSiAdminReordenaAsignados([draggedId, targetId])) &&
     moverPedidoPorId(draggedId, targetId)
   ) {
+    marcarRutaOrdenPendiente();
     guardarPedidos();
     renderPedidos();
     actualizarMarcadores();
@@ -4942,13 +5019,13 @@ function quitarPedidoDeLaLista(pedido) {
   const sid = idAlmacenPedido(pedido);
   const tid = idTiendaPedido(pedido);
   const ix = pedidos.findIndex((p) => idAlmacenPedido(p) === sid && idTiendaPedido(p) === tid);
-  if (ix < 0) return;
+      if (ix < 0) return;
   const copia = pedidos[ix];
   recordarPedidoEliminado(copia);
-  pedidos.splice(ix, 1);
-  guardarPedidos();
-  renderPedidos();
-  actualizarMarcadores();
+      pedidos.splice(ix, 1);
+      guardarPedidos();
+      renderPedidos();
+      actualizarMarcadores();
   void borrarPedidoEnServidor(copia);
   void forzarSyncPedidosAhora().catch((e) => console.error(e));
 }
@@ -9355,16 +9432,16 @@ async function sincronizarOperacionEnSegundoPlano() {
   } catch (e) {
     console.error(e);
     if (pedidos.length === 0) {
-      mostrarToast(
-        `No se pudieron cargar los pedidos del servidor: ${String(e.message || e)}`,
-        'error',
-        9000
-      );
+    mostrarToast(
+      `No se pudieron cargar los pedidos del servidor: ${String(e.message || e)}`,
+      'error',
+      9000
+    );
     }
   }
   if (esSesionAdmin()) {
     try {
-      await cargarMensajerosParaAsignacion();
+    await cargarMensajerosParaAsignacion();
     } catch (e) {
       console.error(e);
     }

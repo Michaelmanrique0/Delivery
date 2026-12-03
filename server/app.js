@@ -1685,33 +1685,24 @@ app.put(
       payload.storageId = existente.rowId;
       await upsertOrderRow(existente.rowId, payload);
     }
-    const mine = await idsAsignadosMensajero(uid);
-    const clientRoute = orderIndex
-      .map((oid) => Number(oid))
-      .filter((oid) => Number.isFinite(oid) && mine.has(oid));
-    const seen = new Set(clientRoute);
-    const prevRoute = await leerRutaMensajero(uid);
-    const clientRev = Math.max(0, Math.floor(Number(req.body?.routeRevision) || 0));
-    const serverRev = await leerRutaRevMensajero(uid);
-    if (clientRev >= serverRev) {
-      for (const id of prevRoute) {
-        if (!mine.has(id) || seen.has(id)) continue;
-        clientRoute.push(id);
+    if (req.body && req.body.routeOrdenada) {
+      const asignados = await listarAsignadosMensajero(uid);
+      const ordered = [];
+      const seen = new Set();
+      for (const raw of orderIndex) {
+        const id = resolverFilaAsignada(asignados, raw);
+        if (id == null || seen.has(id)) continue;
         seen.add(id);
+        ordered.push(id);
       }
-      const adminOrder = await leerOrderIndexAdmin();
-      for (const id of adminOrder) {
-        if (!mine.has(id) || seen.has(id)) continue;
-        clientRoute.push(id);
-        seen.add(id);
+      for (const item of asignados) {
+        if (seen.has(item.rowId)) continue;
+        ordered.push(item.rowId);
+        seen.add(item.rowId);
       }
-      for (const id of mine) {
-        if (seen.has(id)) continue;
-        clientRoute.push(id);
-        seen.add(id);
-      }
-      await escribirRutaMensajero(uid, clientRoute);
-      await escribirRutaRevMensajero(uid, Math.max(clientRev, serverRev));
+      await escribirRutaMensajero(uid, ordered);
+      const rev = (await leerRutaRevMensajero(uid)) + 1;
+      await escribirRutaRevMensajero(uid, rev);
     } else {
       await sincronizarRutaMensajeroConservandoOrden(uid);
     }
