@@ -105,12 +105,15 @@ function idAlmacenPedido(pedido) {
 }
 
 function siguienteIdAlmacen() {
+  asegurarPedidosEliminadosCargados();
   let max = 0;
   for (const p of pedidos) {
     const n = idAlmacenPedido(p);
     if (n > max) max = n;
   }
-  return max + 1;
+  let id = max + 1;
+  while (pedidosEliminadosEnSesion.has(String(id))) id += 1;
+  return id;
 }
 
 function asegurarIdsAlmacenPedidos(lista) {
@@ -951,7 +954,15 @@ async function forzarSyncPedidosAhora() {
     clearTimeout(syncRemotoTimer);
     syncRemotoTimer = null;
   }
-  await syncPedidosAlServidor();
+  let guard = 0;
+  while (guard < 8 && (syncPedidosEnCurso || hayPedidosSyncPendiente())) {
+    guard += 1;
+    if (syncPedidosEnCurso) {
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      continue;
+    }
+    await syncPedidosAlServidor();
+  }
 }
 
 function flushSyncPedidosAlSalir() {
@@ -3630,6 +3641,8 @@ function recordarPedidoEliminado(pedido) {
 
 function pedidoEstaEliminado(pedido) {
   asegurarPedidosEliminadosCargados();
+  const clave = clavePedido(pedido);
+  if (clave && pedidosCreadosEnSesion.has(clave)) return false;
   const sid = Number(pedido && pedido.storageId);
   if (Number.isFinite(sid) && sid > 0 && pedidosEliminadosEnSesion.has(String(sid))) return true;
   return false;
@@ -3646,8 +3659,13 @@ function mezclarPedidosCreadosEnSesion(lista) {
     const k = clavePedido(p);
     if (!k || !pedidosCreadosEnSesion.has(k) || pedidoEstaEliminado(p)) continue;
     const idx = base.findIndex((x) => clavePedido(x) === k);
-    if (idx >= 0) base[idx] = p;
-    else base.push(p);
+    if (idx >= 0) {
+      const remoto = base[idx];
+      const local = { ...p };
+      const sid = Number(remoto && remoto.storageId);
+      if (Number.isFinite(sid) && sid > 0) local.storageId = sid;
+      base[idx] = local;
+    } else base.push(p);
   }
   return base;
 }
@@ -4273,13 +4291,18 @@ async function asignarPedidoDesdeSelect(selectEl) {
   selectEl.disabled = true;
   await mostrarLoadingYEsperarPintado(mensajeCarga);
   try {
-    if (hayPedidosSyncPendiente()) await forzarSyncPedidosAhora();
+    await forzarSyncPedidosAhora();
     const pedidoLocal = pedidos.find((p) => idAlmacenPedido(p) === pedidoId) || pedidoVistaPorId(pedidoId);
     if (pedidoLocal) pedidoLocal.assignedTo = userId == null ? null : String(userId);
     const idAlmacen = pedidoLocal ? idAlmacenPedido(pedidoLocal) : pedidoId;
     await apiJson(`/api/orders/${idAlmacen}/assign`, {
       method: 'PATCH',
-      body: JSON.stringify({ userId }),
+      body: JSON.stringify({
+        userId,
+        id: pedidoLocal ? Number(pedidoLocal.id) : pedidoId,
+        tiendaId: pedidoLocal ? idTiendaPedido(pedidoLocal) : String(tiendaActivaId || ''),
+        storageId: idAlmacen,
+      }),
     });
     selectEl.setAttribute('data-prev-value', raw);
     await refrescarPedidosDesdeApi();
@@ -4314,25 +4337,38 @@ async function asignarActivosBulkDesdeBarra() {
   if (bulkBtn) bulkBtn.disabled = true;
   await mostrarLoadingYEsperarPintado(mensajeCarga);
   try {
-    if (hayPedidosSyncPendiente()) await forzarSyncPedidosAhora();
+    await forzarSyncPedidosAhora();
     const activos = pedidosDeTiendaActiva().filter((p) => !p.entregado && !p.cancelado);
-    const orderIds = activos.map((p) => idAlmacenPedido(p)).filter((id) => id > 0);
+    const orderIds = activos
+      .map((p) => ({
+        id: Number(p.id),
+        tiendaId: idTiendaPedido(p),
+        storageId: idAlmacenPedido(p),
+      }))
+      .filter((ref) => ref.id > 0 || ref.storageId > 0);
   if (orderIds.length === 0) {
     mostrarToast('No hay pedidos activos para asignar.', 'info');
     return;
   }
-    const idsBulk = new Set(orderIds);
+    const clavesBulk = new Set(activos.map((p) => clavePedido(p)).filter(Boolean));
     for (const p of pedidos) {
-      if (idsBulk.has(idAlmacenPedido(p))) p.assignedTo = String(uid);
+      if (clavesBulk.has(clavePedido(p))) p.assignedTo = String(uid);
     }
-    await apiJson('/api/orders/assign-bulk', {
+    const respBulk = await apiJson('/api/orders/assign-bulk', {
       method: 'POST',
       body: JSON.stringify({ userId: uid, orderIds }),
     });
     await refrescarPedidosDesdeApi();
     renderPedidos();
     actualizarMarcadores();
-    mostrarToast(`${orderIds.length} pedido(s) asignado(s).`, 'success');
+    const asignadosN = Number(respBulk && respBulk.count);
+    const pedidosN = Number.isFinite(asignadosN) ? asignadosN : orderIds.length;
+    mostrarToast(
+      pedidosN < orderIds.length
+        ? `Se asignaron ${pedidosN} de ${orderIds.length} pedidos. Vuelve a aplicar.`
+        : `${pedidosN} pedido(s) asignado(s).`,
+      pedidosN < orderIds.length ? 'warning' : 'success'
+    );
   } catch (e) {
     mostrarToast(String(e.message || e), 'error');
   } finally {

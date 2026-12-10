@@ -350,6 +350,20 @@ function filaExistenteDePedido(p, indice) {
   return encontrado;
 }
 
+function refPedidoAsignacion(raw) {
+  if (raw && typeof raw === 'object') {
+    const id = Number(raw.id);
+    const storageId = Number(raw.storageId);
+    return {
+      id: Number.isFinite(id) && id > 0 ? id : storageId,
+      tiendaId: raw.tiendaId,
+      storageId: Number.isFinite(storageId) && storageId > 0 ? storageId : id,
+    };
+  }
+  const n = Number(raw);
+  return { id: n, storageId: n };
+}
+
 /**
  * Conserva el orden que ya tiene el mensajero.
  * Los pedidos recién asignados se agregan al final, sin repetir el mismo pedido.
@@ -1729,11 +1743,19 @@ app.patch(
       return;
     }
     const rows = await getAllOrdersRows();
-    const row = rows.find((r) => r.id === orderId);
+    const indice = indiceFilasPedidos(rows);
+    const ref = refPedidoAsignacion({
+      id: req.body?.id != null ? req.body.id : orderId,
+      tiendaId: req.body?.tiendaId,
+      storageId: req.body?.storageId != null ? req.body.storageId : orderId,
+    });
+    const existente = filaExistenteDePedido(ref, indice);
+    const row = existente ? rows.find((r) => r.id === existente.rowId) : rows.find((r) => r.id === orderId);
     if (!row) {
       res.status(404).json({ error: 'Pedido no encontrado' });
       return;
     }
+    const rowId = Number(row.id);
     const p = parsePayloadRow(row);
     if (!p) {
       res.status(500).json({ error: 'Pedido corrupto' });
@@ -1756,10 +1778,11 @@ app.patch(
       }
       p.assignedTo = String(uid);
     }
-    await upsertOrderRow(orderId, p);
+    p.storageId = rowId;
+    await upsertOrderRow(rowId, p);
 
     if (prevAssigned && prevAssigned !== String(p.assignedTo || '')) {
-      await quitarIdDeRutaMensajero(prevAssigned, orderId);
+      await quitarIdDeRutaMensajero(prevAssigned, rowId);
     }
     if (p.assignedTo) {
       await sincronizarRutaMensajeroConservandoOrden(p.assignedTo);
@@ -1795,20 +1818,25 @@ app.post(
       return;
     }
     const rows = await getAllOrdersRows();
-    const byId = new Map(rows.map((r) => [r.id, r]));
+    const indice = indiceFilasPedidos(rows);
     const prevPorPedido = new Map();
+    const vistos = new Set();
+    let asignadosN = 0;
     for (const raw of orderIds) {
-      const id = Number(raw);
-      if (!Number.isFinite(id)) continue;
-      const r = byId.get(id);
+      const existente = filaExistenteDePedido(refPedidoAsignacion(raw), indice);
+      if (!existente || vistos.has(existente.rowId)) continue;
+      vistos.add(existente.rowId);
+      const r = rows.find((row) => row.id === existente.rowId);
       if (!r) continue;
       const p = parsePayloadRow(r);
       if (!p) continue;
       const prev =
         p.assignedTo == null || String(p.assignedTo).trim() === '' ? null : String(p.assignedTo).trim();
-      prevPorPedido.set(id, prev);
+      prevPorPedido.set(existente.rowId, prev);
       p.assignedTo = String(uid);
-      await upsertOrderRow(id, p);
+      p.storageId = existente.rowId;
+      await upsertOrderRow(existente.rowId, p);
+      asignadosN += 1;
     }
     const otros = new Set();
     for (const prev of prevPorPedido.values()) {
@@ -1820,7 +1848,12 @@ app.post(
     await sincronizarRutaMensajeroConservandoOrden(uid);
     await marcarCatalogoPedidosActualizado();
 
-    res.json({ ok: true, assignedTo: String(uid), count: orderIds.length });
+    res.json({
+      ok: true,
+      assignedTo: String(uid),
+      count: asignadosN,
+      requested: orderIds.length,
+    });
   })
 );
 
