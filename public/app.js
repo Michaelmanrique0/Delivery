@@ -2659,6 +2659,24 @@ function notificarVendedorTelefonoInvalido(pedidoId) {
   });
 }
 
+function textoCrudoTelefonosPedido(pedido) {
+  if (!pedido) return '';
+  const partes = [];
+  if (Array.isArray(pedido.telefonos) && pedido.telefonos.length) {
+    partes.push(pedido.telefonos.join(' '));
+  }
+  if (pedido.telefono) partes.push(String(pedido.telefono));
+  return partes.join(' ').trim();
+}
+
+/** Sin ningún dígito. Un número corto o largo no cuenta como “sin número”. */
+function pedidoSinNumeroTelefono(pedido) {
+  const texto = textoCrudoTelefonosPedido(pedido);
+  if (!texto) return true;
+  if (digitosTelefonoEncontrados(texto).length) return false;
+  return !digitosTelefonoLocalCelular(texto);
+}
+
 function obtenerTelefonosPedido(pedido) {
   if (!pedido) return [];
   const partes = [];
@@ -5149,7 +5167,7 @@ function marcarEntregado(index) {
 function marcarEnCurso(index) {
   const pedido = pedidos[index];
   if (!pedido || pedido.entregado || pedido.cancelado) return;
-  if (!pedido.notificadoEnCamino) return;
+  if (!pedido.notificadoEnCamino && !pedidoSinNumeroTelefono(pedido)) return;
   const estabaEnCurso = !!pedido.enCurso;
   if (pedido.posicionPendiente == null) pedido.posicionPendiente = index;
   pedido.enCurso = true;
@@ -7346,6 +7364,7 @@ function obtenerEtapaPedidoUI(pedido) {
   if (!pedido.llegoDestino) return 'enRuta';
   return 'enDestino';
   }
+  if (pedidoSinNumeroTelefono(pedido)) return 'enrutar';
   return 'notificar';
 }
 
@@ -7443,7 +7462,11 @@ function manejarNavegacionConNotificacion(index, pedidoId, tipoNavegacion) {
   const { pedido, indexActual } = obtenerPedidoPorId(pedidoId, index);
   const indexFinal = indexActual >= 0 ? indexActual : index;
   if (!pedido) return;
-  if (!pedido.notificadoEnCamino && !pedidoEsperaEnrutarTrasNotificar(pedidoId, idTiendaPedido(pedido))) {
+  if (
+    !pedido.notificadoEnCamino &&
+    !pedidoEsperaEnrutarTrasNotificar(pedidoId, idTiendaPedido(pedido)) &&
+    !pedidoSinNumeroTelefono(pedido)
+  ) {
     void notificarEnCamino(indexFinal, pedidoId, {
       abrirEnrutarDespues: true,
       directoWhatsApp: true,
@@ -7669,11 +7692,15 @@ function notificarSiguientePedido(excluirPedidoId) {
   mostrarModalDecision({
     titulo: 'Siguiente entrega',
     texto: `Tu siguiente pedido a entregar es el ${siguiente.id}.`,
-    textoConfirmar: 'Notificar al cliente',
-    claseConfirmar: 'btn-notify',
+    textoConfirmar: pedidoSinNumeroTelefono(siguiente) ? 'Enrutar' : 'Notificar al cliente',
+    claseConfirmar: pedidoSinNumeroTelefono(siguiente) ? 'btn-route' : 'btn-notify',
     mostrarSecundario: false,
     textoCancelar: 'Cerrar',
     onConfirmar: () => {
+      if (pedidoSinNumeroTelefono(siguiente)) {
+        enrutarConApps(indexSiguiente, siguiente.id);
+        return;
+      }
       void notificarEnCamino(indexSiguiente, siguiente.id, {
         abrirEnrutarDespues: true,
         directoWhatsApp: true,
@@ -8151,6 +8178,11 @@ async function notificarEnCamino(index, pedidoId, opciones = {}) {
   }
 
   limpiarNotificacionEnCaminoPedido(pedidoFinal);
+
+  if (pedidoSinNumeroTelefono(pedidoFinal)) {
+    if (opciones && opciones.abrirEnrutarDespues) abrirNavegacion('apps', indexFinal, pedidoId);
+    return;
+  }
 
   const tels = obtenerTelefonosPedido(pedidoFinal);
   if (!tels.length) { mostrarAvisoEnApp('No hay número de teléfono del cliente disponible', 'Notificación'); return; }
