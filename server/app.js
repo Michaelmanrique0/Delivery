@@ -1623,6 +1623,7 @@ app.put(
         siguienteLibre += 1;
         return id;
       };
+      const emitidos = new Set();
       const rows = orders
         .filter((p) => p && p.id != null && Number.isFinite(Number(p.id)))
         .map((p) => {
@@ -1633,15 +1634,16 @@ app.put(
             porId &&
             (!clavePedidoServidor(p) || clavePedidoServidor(porId.pedido) === clavePedidoServidor(p));
           let payload = p;
-          if (mismaFila) {
+          if (mismaFila && !emitidos.has(porId.rowId)) {
             payload = fusionarPedidoConServidor(porId.pedido, p);
             almacen = porId.rowId;
-          } else if (!Number.isFinite(almacen) || almacen <= 0 || usados.has(almacen)) {
+          } else if (!Number.isFinite(almacen) || almacen <= 0 || usados.has(almacen) || emitidos.has(almacen)) {
             almacen = reservarId();
           } else {
             usados.add(almacen);
           }
-          payload.storageId = almacen;
+          emitidos.add(almacen);
+          payload = { ...payload, storageId: almacen };
           return {
             id: almacen,
             payload: JSON.stringify(payload),
@@ -1649,7 +1651,8 @@ app.put(
         })
         .filter((r) => Number.isFinite(r.id) && r.id > 0);
       const idsEnviados = new Set(rows.map((r) => Number(r.id)));
-      await replaceAllOrders(rows);
+      const protegerDesdeSeg = clientUpdatedAt ? Math.floor(clientUpdatedAt / 1000) : 0;
+      await replaceAllOrders(rows, { protegerDesdeSeg });
       const idsVigentes = [...idsEnviados];
       await setMeta('order_index', JSON.stringify(idsVigentes));
       await podarRutasMensajeros(idsVigentes);

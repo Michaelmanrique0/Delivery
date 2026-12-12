@@ -1138,9 +1138,9 @@ async function syncPedidosAlServidor() {
     });
     if (genAlEnviar !== pedidosGeneracion) {
       syncPedidosRepetir = true;
-      return;
+    } else if (resp && Array.isArray(resp.orders)) {
+      aplicarPedidosDesdeServidor(resp.orders);
     }
-    if (resp && Array.isArray(resp.orders)) aplicarPedidosDesdeServidor(resp.orders);
   } else {
           const ordenoRuta = hayRutaOrdenPendiente();
           const rutaResp = await apiJson('/api/orders/messenger', {
@@ -1232,11 +1232,36 @@ function preservarNotificacionEnCaminoLocal(listaNueva) {
   });
 }
 
+function conservarPedidosPendientesDeServidor(delServidor) {
+  const base = Array.isArray(delServidor) ? delServidor.slice() : [];
+  const claves = new Set(base.map((p) => clavePedido(p)).filter(Boolean));
+  const ids = new Set(base.map((p) => idAlmacenPedido(p)).filter((id) => id > 0));
+  let faltaAlguno = false;
+  for (const p of pedidos) {
+    if (!p || !p.pendienteServidor || pedidoEstaEliminado(p)) continue;
+    const k = clavePedido(p);
+    const sid = idAlmacenPedido(p);
+    if ((k && claves.has(k)) || (sid && ids.has(sid))) continue;
+    base.push(p);
+    if (k) claves.add(k);
+    if (sid) ids.add(sid);
+    faltaAlguno = true;
+  }
+  if (faltaAlguno) {
+    marcarEdicionLocalPedidos();
+    marcarPedidosSyncPendiente(true);
+    programarSyncPedidosRemoto();
+  }
+  return base;
+}
+
 function aplicarPedidosDesdeServidor(raw) {
   const normalizados = filtrarPedidosEliminados(
     deduplicarPedidosPorId((Array.isArray(raw) ? raw : []).map(normalizarPedidoEnMemoria))
   );
-  pedidos = preservarNotificacionEnCaminoLocal(mezclarPedidosCreadosEnSesion(normalizados));
+  pedidos = preservarNotificacionEnCaminoLocal(
+    conservarPedidosPendientesDeServidor(mezclarPedidosCreadosEnSesion(normalizados))
+  );
   if (pedidos.length > 0) {
     nextPedidoId = Math.max(...pedidos.map((p) => p.id), 0) + 1;
   } else {
@@ -3392,6 +3417,7 @@ async function procesarPedido() {
     ...baseNuevo
     };
     sincronizarAvisoTelefonoPedido(nuevoPedido);
+    nuevoPedido.pendienteServidor = true;
     recordarPedidoCreadoEnSesion(nuevoPedido);
     pedidos.push(nuevoPedido);
     pedidoFinalId = nuevoPedido.id;
@@ -3564,6 +3590,7 @@ async function procesarMultiplesPedidos(texto) {
       ...baseLote
     };
     sincronizarAvisoTelefonoPedido(nuevoPedido);
+    nuevoPedido.pendienteServidor = true;
     recordarPedidoCreadoEnSesion(nuevoPedido);
     pedidos.push(nuevoPedido);
     if (mapUrl) pendientesCoords.push({ pedido: nuevoPedido, mapUrl, direccion: campos.direccion });

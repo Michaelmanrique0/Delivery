@@ -136,6 +136,11 @@ h2 {
   box-sizing: border-box;
 }
 
+.section-resumen-dia {
+  align-self: start;
+  height: fit-content;
+}
+
 .app-vista-principal > * {
   min-width: 0;
   max-width: 100%;

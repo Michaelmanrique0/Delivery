@@ -226,8 +226,9 @@ async function deleteOrderRow(id) {
   if (error) throw error;
 }
 
-async function replaceAllOrders(orderRows) {
-  const { data: existing, error: selErr } = await supabase.from(T.orders).select('id');
+async function replaceAllOrders(orderRows, opts = {}) {
+  const protegerDesdeSeg = Math.max(0, Math.floor(Number(opts.protegerDesdeSeg) || 0));
+  const { data: existing, error: selErr } = await supabase.from(T.orders).select('id, updated_at');
   if (selErr) throw selErr;
   const keepIds = new Set(
     (orderRows || [])
@@ -235,8 +236,14 @@ async function replaceAllOrders(orderRows) {
       .filter((id) => Number.isFinite(id))
   );
   const toDelete = (existing || [])
-    .map((r) => r.id)
-    .filter((id) => !keepIds.has(Number(id)));
+    .filter((r) => {
+      const id = Number(r.id);
+      if (keepIds.has(id)) return false;
+      const ts = Number(r.updated_at) || 0;
+      if (protegerDesdeSeg && ts > protegerDesdeSeg) return false;
+      return true;
+    })
+    .map((r) => r.id);
   const delChunk = 300;
   for (let i = 0; i < toDelete.length; i += delChunk) {
     const part = toDelete.slice(i, i + delChunk);
