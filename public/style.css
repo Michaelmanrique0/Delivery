@@ -137,8 +137,52 @@ h2 {
 }
 
 .section-resumen-dia {
-  align-self: start;
   height: fit-content;
+  flex: 0 0 auto;
+}
+
+.col-operacion,
+.col-lateral {
+  display: contents;
+}
+
+@media (max-width: 1279px) {
+  #sectionPegarPedido { order: 1; }
+  .section-resumen-dia { order: 2; }
+  .section-lista-pedidos { order: 3; }
+  #sectionMapaEntregas { order: 4; }
+}
+
+@media (min-width: 1280px) {
+  .col-operacion,
+  .col-lateral {
+    display: flex;
+    flex-direction: column;
+    gap: 1.5rem;
+    min-width: 0;
+    min-height: 0;
+  }
+
+  .col-operacion { grid-column: span 7; }
+  .col-lateral { grid-column: span 5; }
+
+  .section-mapa-entregas {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .section-mapa-entregas .mapa-con-orden {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  .section-mapa-entregas #mapa {
+    flex: 1 1 auto;
+    height: auto;
+    min-height: 280px;
+  }
 }
 
 .app-vista-principal > * {

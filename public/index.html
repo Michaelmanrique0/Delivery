@@ -11,7 +11,7 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon.svg">
 <link rel="stylesheet" href="tailwind.css?v=20261106mobfix">
-<link rel="stylesheet" href="style.css?v=20261212resumen">
+<link rel="stylesheet" href="style.css?v=20261212mapa">
 <script>
 (function () {
   try {
@@ -253,7 +253,8 @@
   <div id="appVistaPrincipal" class="app-vista-principal grid grid-cols-1 gap-6 xl:grid-cols-12">
   <div id="bannerAvisosTelefono" class="banner-avisos-telefono xl:col-span-12" style="display:none;" aria-live="polite"></div>
 
-  <div id="sectionPegarPedido" class="section section-pegar-pedidos bento-card xl:col-span-7" style="display:none;" aria-hidden="true">
+  <div class="col-operacion">
+  <div id="sectionPegarPedido" class="section section-pegar-pedidos bento-card" style="display:none;" aria-hidden="true">
     <h2 class="bento-title"><span data-lucide="message-circle" data-lucide-class="icon-ui icon-ui--whatsapp"></span> Pegar pedidos de WhatsApp</h2>
     <p class="section-pegar-ayuda bento-help">Pega el texto tal como sale del chat. Puedes pegar <strong>un pedido</strong> o <strong>varios</strong> seguidos. El enlace de Google Maps se detecta igual si va en otra línea.</p>
     <textarea id="textoPedido" class="textarea-pedidos-chat ui-input min-h-40" placeholder="Pega aquí el formato del chat…"></textarea>
@@ -267,7 +268,28 @@
     </div>
   </div>
 
-  <div class="section section-resumen-dia bento-card xl:col-span-5">
+  <div id="sectionListaPedidos" class="section section-lista-pedidos bento-card">
+    <div class="actions-bar mb-5">
+      <h2 class="bento-title m-0">Lista de pedidos</h2>
+      <button type="button" id="btnEliminarTodos" class="btn-danger rounded-2xl" onclick="eliminarTodos()"><span data-lucide="trash"></span> Eliminar todos</button>
+    </div>
+    <div class="pedidos-tabs mb-5 flex flex-wrap gap-2" id="pedidosTabs" role="tablist" aria-label="Estado de pedidos">
+      <button type="button" class="pedidos-tab active rounded-2xl" role="tab" aria-selected="true" data-vista-pedidos="pendientes" onclick="cambiarVistaPedidos('pendientes')"><span data-lucide="clock"></span> Pendientes</button>
+      <button type="button" class="pedidos-tab rounded-2xl" role="tab" aria-selected="false" data-vista-pedidos="enCurso" hidden onclick="cambiarVistaPedidos('enCurso')"><span data-lucide="truck"></span> En ruta</button>
+      <button type="button" class="pedidos-tab rounded-2xl" role="tab" aria-selected="false" data-vista-pedidos="entregados" hidden onclick="cambiarVistaPedidos('entregados')"><span data-lucide="circle-check"></span> Finalizados</button>
+      <button type="button" class="pedidos-tab rounded-2xl" role="tab" aria-selected="false" data-vista-pedidos="cancelados" hidden onclick="cambiarVistaPedidos('cancelados')"><span data-lucide="ban"></span> Cancelados</button>
+    </div>
+    <div id="listaPedidos">
+      <div class="empty-state" id="emptyState">
+        <p>No hay pedidos aún</p>
+        <p>Pega un pedido desde WhatsApp en el cuadro de al lado.</p>
+      </div>
+    </div>
+  </div>
+  </div>
+
+  <div class="col-lateral">
+  <div class="section section-resumen-dia bento-card">
     <h2 class="bento-title">Resumen del día</h2>
     <div id="bulkAssignBar" class="bulk-assign-bar rounded-2xl" style="display:none;">
       <span class="bulk-assign-label"><span data-lucide="users"></span> Asignar todos los pedidos <strong>activos</strong> (pendientes y en ruta) a</span>
@@ -306,35 +328,17 @@
     </div>
   </div>
 
-  <div class="section bento-card xl:col-span-7">
-    <div class="actions-bar mb-5">
-      <h2 class="bento-title m-0">Lista de pedidos</h2>
-      <button type="button" id="btnEliminarTodos" class="btn-danger rounded-2xl" onclick="eliminarTodos()"><span data-lucide="trash"></span> Eliminar todos</button>
-    </div>
-    <div class="pedidos-tabs mb-5 flex flex-wrap gap-2" id="pedidosTabs" role="tablist" aria-label="Estado de pedidos">
-      <button type="button" class="pedidos-tab active rounded-2xl" role="tab" aria-selected="true" data-vista-pedidos="pendientes" onclick="cambiarVistaPedidos('pendientes')"><span data-lucide="clock"></span> Pendientes</button>
-      <button type="button" class="pedidos-tab rounded-2xl" role="tab" aria-selected="false" data-vista-pedidos="enCurso" hidden onclick="cambiarVistaPedidos('enCurso')"><span data-lucide="truck"></span> En ruta</button>
-      <button type="button" class="pedidos-tab rounded-2xl" role="tab" aria-selected="false" data-vista-pedidos="entregados" hidden onclick="cambiarVistaPedidos('entregados')"><span data-lucide="circle-check"></span> Finalizados</button>
-      <button type="button" class="pedidos-tab rounded-2xl" role="tab" aria-selected="false" data-vista-pedidos="cancelados" hidden onclick="cambiarVistaPedidos('cancelados')"><span data-lucide="ban"></span> Cancelados</button>
-    </div>
-    <div id="listaPedidos">
-      <div class="empty-state" id="emptyState">
-        <p>No hay pedidos aún</p>
-        <p>Pega un pedido desde WhatsApp en el cuadro de al lado.</p>
-      </div>
-    </div>
-  </div>
-
-  <div id="sectionMapaEntregas" class="section section-mapa-entregas bento-card xl:col-span-5">
+  <div id="sectionMapaEntregas" class="section section-mapa-entregas bento-card">
     <h2 class="bento-title">Mapa de entregas</h2>
     <div class="mapa-con-orden">
-      <div id="mapa" class="mapa-container overflow-hidden rounded-2xl" role="img" aria-label="Mapa de entregas" style="width:100%;height:420px;min-height:280px;"></div>
-      <div class="orden-entrega-panel mt-5">
+      <div id="mapa" class="mapa-container overflow-hidden rounded-2xl" role="img" aria-label="Mapa de entregas" style="width:100%;min-height:280px;"></div>
+      <div class="orden-entrega-panel">
         <h3 class="m-0 mb-2 text-base font-semibold">Orden de entrega</h3>
         <p class="orden-ayuda bento-help">Arrastra una fila y suéltala donde quieras. Las flechas ▲ ▼ siguen disponibles.</p>
         <div id="listaOrdenEntrega"></div>
       </div>
     </div>
+  </div>
   </div>
 
   <nav class="fab-navegacion-app" aria-label="Accesos rápidos de página">
@@ -443,7 +447,7 @@
 
 <script src="ui/lucide.js?v=20261106bento"></script>
 <script src="ui/theme.js?v=20261106bento"></script>
-<script src="app.js?v=20261212ultimo" defer></script>
+<script src="app.js?v=20261212mapa" defer></script>
 <script>
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', function () {

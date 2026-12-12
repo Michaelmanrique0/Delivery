@@ -2894,6 +2894,14 @@ async function initMap() {
   }).addTo(mapa);
   actualizarMarcadores();
 
+  const elMapa = document.getElementById('mapa');
+  if (elMapa && typeof ResizeObserver !== 'undefined') {
+    const obs = new ResizeObserver(() => {
+      if (mapa) mapa.invalidateSize();
+    });
+    obs.observe(elMapa);
+  }
+
   // En móviles Leaflet puede calcular mal dimensiones iniciales dentro de layouts flex.
   ajustarMapaConReintentos();
   window.addEventListener('resize', () => {
