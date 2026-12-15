@@ -1710,35 +1710,24 @@ function actualizarVisibilidadFabNavegacion() {
 }
 
 function ajustarAltoSeccionMapa() {
-  const lista = document.getElementById('sectionListaPedidos');
   const mapaSec = document.getElementById('sectionMapaEntregas');
-  if (!lista || !mapaSec) return;
-  if (window.innerWidth < 1280) {
+  const mapaEl = document.getElementById('mapa');
+  let cambio = false;
+  if (mapaSec && (mapaSec.style.height || mapaSec.style.maxHeight)) {
     mapaSec.style.height = '';
     mapaSec.style.maxHeight = '';
-    const mapaEl = document.getElementById('mapa');
-    if (mapaEl) mapaEl.style.height = '';
-    return;
+    cambio = true;
   }
-  mapaSec.style.height = 'auto';
-  mapaSec.style.maxHeight = 'none';
-  const mapaEl = document.getElementById('mapa');
-  if (mapaEl) mapaEl.style.height = '0px';
-  requestAnimationFrame(() => {
-    const listaBottom = lista.getBoundingClientRect().bottom;
-    const secTop = mapaSec.getBoundingClientRect().top;
-    const altoSeccion = Math.max(220, Math.round(listaBottom - secTop + 16));
-    mapaSec.style.height = `${altoSeccion}px`;
-    mapaSec.style.maxHeight = `${altoSeccion}px`;
-    if (mapaEl) {
-      const titulo = mapaSec.querySelector('h2');
-      const estilo = getComputedStyle(mapaSec);
-      const pad = (parseFloat(estilo.paddingTop) || 0) + (parseFloat(estilo.paddingBottom) || 0);
-      const tituloH = titulo ? titulo.offsetHeight + 12 : 0;
-      mapaEl.style.height = `${Math.max(140, altoSeccion - pad - tituloH)}px`;
-    }
-    if (mapa && typeof mapa.invalidateSize === 'function') mapa.invalidateSize();
-  });
+  if (mapaEl && mapaEl.style.height) {
+    mapaEl.style.height = '';
+    cambio = true;
+  }
+  if (!mapa || typeof mapa.invalidateSize !== 'function') return;
+  mapa.invalidateSize();
+  if (cambio) {
+    mapaAjustado = false;
+    ajustarVistaMapa();
+  }
 }
 
 function programarAjusteAltoMapa() {
@@ -8651,10 +8640,21 @@ function geocodificarDireccion(direccion, pedidoId, productos, callback) {
 }
 
 function ajustarVistaMapa() {
-  if (mapaAjustado || marcadores.length === 0) return;
-  const group = new L.featureGroup(marcadores.map(item => item.marker));
-  mapa.fitBounds(group.getBounds().pad(0.28));
-  if (marcadores.length === 1) mapa.setZoom(14);
+  if (!mapa || mapaAjustado || marcadores.length === 0) return;
+  const pts = [];
+  marcadores.forEach((item) => {
+    const lat = item.latReal != null ? item.latReal : item.marker.getLatLng().lat;
+    const lng = item.lngReal != null ? item.lngReal : item.marker.getLatLng().lng;
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+    if (!estaEnZonaOperacion({ lat, lng })) return;
+    pts.push(L.latLng(lat, lng));
+  });
+  if (pts.length === 0) return;
+  if (pts.length === 1) {
+    mapa.setView(pts[0], 15);
+  } else {
+    mapa.fitBounds(L.latLngBounds(pts), { padding: [36, 36], maxZoom: 16 });
+  }
   mapaAjustado = true;
 }
 
