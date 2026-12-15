@@ -1710,6 +1710,30 @@ function actualizarVisibilidadFabNavegacion() {
   }
 }
 
+function ajustarAltoSeccionMapa() {
+  const lista = document.getElementById('sectionListaPedidos');
+  const mapaSec = document.getElementById('sectionMapaEntregas');
+  const resumen = document.querySelector('.section-resumen-dia');
+  if (!lista || !mapaSec) return;
+  if (window.innerWidth < 1280) {
+    mapaSec.style.height = '';
+    mapaSec.style.maxHeight = '';
+    return;
+  }
+  const gap = 24;
+  const extra = 40;
+  const inicio = resumen ? resumen.getBoundingClientRect().bottom + gap : mapaSec.getBoundingClientRect().top;
+  const fin = lista.getBoundingClientRect().bottom + extra;
+  const alto = Math.max(320, Math.round(fin - inicio));
+  mapaSec.style.height = `${alto}px`;
+  mapaSec.style.maxHeight = `${alto}px`;
+  if (mapa && typeof mapa.invalidateSize === 'function') mapa.invalidateSize();
+}
+
+function programarAjusteAltoMapa() {
+  requestAnimationFrame(() => ajustarAltoSeccionMapa());
+}
+
 function programarActualizacionFabNavegacion() {
   if (fabNavegacionScrollRaf != null) return;
   fabNavegacionScrollRaf = requestAnimationFrame(() => {
@@ -1721,7 +1745,10 @@ function programarActualizacionFabNavegacion() {
 function configurarFabNavegacionScroll() {
   const run = () => programarActualizacionFabNavegacion();
   window.addEventListener('scroll', run, { passive: true });
-  window.addEventListener('resize', run, { passive: true });
+  window.addEventListener('resize', () => {
+    run();
+    programarAjusteAltoMapa();
+  }, { passive: true });
   if (document.fonts && document.fonts.ready) {
     document.fonts.ready.then(run).catch(() => {});
   }
@@ -3297,6 +3324,11 @@ function estaEnZonaOperacion(coords) {
   return coords.lat >= 4.1 && coords.lat <= 5.2 && coords.lng >= -74.7 && coords.lng <= -73.5;
 }
 
+function mensajePedidoFueraLimites(pedidoId) {
+  const n = pedidoId != null && pedidoId !== '' ? ` #${pedidoId}` : '';
+  return `El pedido${n} no se puede cargar porque se encuentra fuera de los límites de entrega.`;
+}
+
 async function completarCoordenadasPedido(pedido, mapUrl, direccion) {
   if (!pedido || !mapUrl) return;
   const clave = clavePedido(pedido);
@@ -3308,15 +3340,15 @@ async function completarCoordenadasPedido(pedido, mapUrl, direccion) {
   }
   const actual = pedidos.find((p) => clavePedido(p) === clave) || pedido;
   if (!actual) return;
+  if (coords && coords.fueraDeZona) {
+    mostrarToast(mensajePedidoFueraLimites(actual.id), 'warning', 12000);
+    const validas = actual.coords && estaEnZonaOperacion(actual.coords);
+    if (!validas) quitarPedidoDeLaLista(actual);
+    return;
+  }
   if (!coords) {
-    const raw = extraerCoordenadas(mapUrl);
-    const msgFueraZona =
-      raw && !estaEnZonaOperacion(raw)
-        ? 'El enlace tiene coordenadas fuera de Bogotá y alrededores. Si el pedido es en zona, pega un enlace completo desde Maps o corrige la dirección para geocodificar.'
-        : '';
     mostrarToast(
-      (msgFueraZona ||
-        `Pedido #${actual.id} quedó en la lista sin coordenadas. Abre el enlace, copia el enlace completo y pégalo abajo para aplicar.`) ,
+      `Pedido #${actual.id} quedó en la lista sin coordenadas. Abre el enlace, copia el enlace completo y pégalo abajo para aplicar.`,
       'warning',
       12000
     );
@@ -3333,10 +3365,16 @@ async function completarCoordenadasPedido(pedido, mapUrl, direccion) {
 
 async function obtenerCoordenadas(url, direccion) {
   const coords = extraerCoordenadas(url);
-  if (coords && estaEnZonaOperacion(coords)) return coords;
+  if (coords) {
+    if (!estaEnZonaOperacion(coords)) return { fueraDeZona: true };
+    return coords;
+  }
   if (/goo\.gl|maps\.app|maps\.apple/i.test(url)) {
     const resuelto = await resolverUrlCorta(url);
-    if (resuelto && estaEnZonaOperacion(resuelto)) return resuelto;
+    if (resuelto) {
+      if (!estaEnZonaOperacion(resuelto)) return { fueraDeZona: true };
+      return resuelto;
+    }
   }
   if (direccion) {
     const geocod = await geocodificarParaCoordenadas(direccion);
@@ -3374,6 +3412,11 @@ async function procesarPedido() {
   const mapUrl = urlsEnPegado.length > 0
     ? elegirUrlMapsParaBloque(textoLimpio, textoLimpio, 0, urlsEnPegado)
     : '';
+  const coordsInmediatas = mapUrl ? extraerCoordenadas(mapUrl) : null;
+  if (coordsInmediatas && !estaEnZonaOperacion(coordsInmediatas)) {
+    mostrarToast(mensajePedidoFueraLimites(numeroPedido), 'warning', 12000);
+    return;
+  }
 
   const tidActiva = String(tiendaActivaId || TIENDA_DEFAULT_ID);
   const idxExistente =
@@ -3574,6 +3617,11 @@ async function procesarMultiplesPedidos(texto) {
     // 2) Si no hay, intenta heurística por bloque / índice.
     if (!mapUrl) mapUrl = elegirUrlMapsParaBloque(textoLimpio, bloque, indicePedidoEnLote, urlsGlobal);
     indicePedidoEnLote += 1;
+    const coordsInmediatas = mapUrl ? extraerCoordenadas(mapUrl) : null;
+    if (coordsInmediatas && !estaEnZonaOperacion(coordsInmediatas)) {
+      errores.push(mensajePedidoFueraLimites(numeroPedido != null ? numeroPedido : numLabel));
+      continue;
+    }
 
     const campos = extraerCamposPedido(bloque);
 
@@ -4080,15 +4128,15 @@ async function aplicarLinkMapsPendiente(pedidoId) {
     return;
   }
   const coords = await obtenerCoordenadas(nuevaUrl, p.direccion);
-  if (!coords) {
-    const raw = extraerCoordenadas(nuevaUrl);
-    if (raw && !estaEnZonaOperacion(raw)) {
-      mostrarToast(
-        'El enlace sí tiene coordenadas, pero quedan fuera de la zona operativa (Bogotá y alrededores). Revisa que sea el domicilio correcto o pega un link con ubicación en zona.',
-        'warning',
-        12000
-      );
-    } else {
+    if (coords && coords.fueraDeZona) {
+      mostrarToast(mensajePedidoFueraLimites(p.id), 'warning', 12000);
+      return;
+    }
+    if (!coords) {
+      const raw = extraerCoordenadas(nuevaUrl);
+      if (raw && !estaEnZonaOperacion(raw)) {
+        mostrarToast(mensajePedidoFueraLimites(p.id), 'warning', 12000);
+      } else {
       mostrarToast(
         'No se pudieron obtener coordenadas en zona desde ese enlace (faltan en la URL o solo hay nombre de sitio). Abre Maps, elige “Compartir” y pega el enlace completo, o uno que muestre @latitud,longitud en la barra de direcciones.',
         'error',
@@ -4149,6 +4197,7 @@ function renderPedidos() {
     if (esSesionAdmin()) renderPanelAsignacionesMensajeros();
     renderPanelLinksMapsPendientes();
     renderListaOrdenEntrega();
+    programarAjusteAltoMapa();
     programarActualizacionFabNavegacion();
     actualizarBannerAvisosTelefono();
     return;
@@ -4242,6 +4291,7 @@ function renderPedidos() {
   renderPanelLinksMapsPendientes();
   renderListaOrdenEntrega();
   ajustarMapaConReintentos();
+  programarAjusteAltoMapa();
   programarActualizacionFabNavegacion();
   actualizarBannerAvisosTelefono();
 }
@@ -8503,7 +8553,12 @@ function actualizarMarcadoresAhora(opciones) {
       return;
     }
 
-    if (pedido.coords && Number.isFinite(pedido.coords.lat) && Number.isFinite(pedido.coords.lng)) {
+    if (
+      pedido.coords &&
+      Number.isFinite(pedido.coords.lat) &&
+      Number.isFinite(pedido.coords.lng) &&
+      estaEnZonaOperacion(pedido.coords)
+    ) {
       procesarURLMapaPedido(
         `https://www.google.com/maps?q=${pedido.coords.lat},${pedido.coords.lng}`,
         id,
@@ -8562,6 +8617,10 @@ function geocodificarDireccion(direccion, pedidoId, productos, callback) {
       if (data && data.length > 0) {
         const lat = parseFloat(data[0].lat);
         const lng = parseFloat(data[0].lon);
+        if (!estaEnZonaOperacion({ lat, lng })) {
+          if (callback) callback(null);
+          return;
+        }
         const estadoVisual = obtenerEstadoVisualPedido(Number(pedidoId));
         const marker = L.marker([lat, lng], { icon: crearIconoMarcador(Number(pedidoId), estadoVisual) }).addTo(mapa);
         marker.bindPopup(
@@ -8583,7 +8642,7 @@ function geocodificarDireccion(direccion, pedidoId, productos, callback) {
 function ajustarVistaMapa() {
   if (mapaAjustado || marcadores.length === 0) return;
   const group = new L.featureGroup(marcadores.map(item => item.marker));
-  mapa.fitBounds(group.getBounds().pad(0.1));
+  mapa.fitBounds(group.getBounds().pad(0.18));
   if (marcadores.length === 1) mapa.setZoom(15);
   mapaAjustado = true;
 }
@@ -8758,6 +8817,10 @@ function procesarURLMapaPedido(url, pedidoId, productos, callback) {
   }
 
   const { lat, lng } = coords;
+  if (!estaEnZonaOperacion(coords)) {
+    if (callback) callback(null);
+    return;
+  }
   if (isNaN(lat) || isNaN(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
     mostrarToast(`No se pudieron extraer coordenadas válidas de la URL para el pedido #${pedidoId}.`, 'error', 8000);
     if (callback) callback();

@@ -167,21 +167,29 @@ h2 {
   .col-lateral { grid-column: span 5; }
 
   .section-mapa-entregas {
-    flex: 1 1 auto;
+    flex: 0 0 auto;
     display: flex;
     flex-direction: column;
     min-height: 0;
+    overflow: hidden;
   }
 
   .section-mapa-entregas .mapa-con-orden {
     flex: 1 1 auto;
     min-height: 0;
+    overflow: hidden;
   }
 
   .section-mapa-entregas #mapa {
     flex: 1 1 auto;
     height: auto;
-    min-height: 280px;
+    min-height: 220px;
+  }
+
+  .section-mapa-entregas .orden-entrega-panel {
+    flex: 0 1 auto;
+    max-height: 42%;
+    overflow: auto;
   }
 }
 
