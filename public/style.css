@@ -151,6 +151,7 @@ h2 {
   .section-resumen-dia { order: 2; }
   .section-lista-pedidos { order: 3; }
   #sectionMapaEntregas { order: 4; }
+  #sectionOrdenEntrega { order: 5; }
 }
 
 @media (min-width: 1280px) {
@@ -174,22 +175,24 @@ h2 {
     overflow: hidden;
   }
 
-  .section-mapa-entregas .mapa-con-orden {
-    flex: 1 1 auto;
-    min-height: 0;
-    overflow: hidden;
-  }
-
   .section-mapa-entregas #mapa {
     flex: 1 1 auto;
+    width: 100%;
     height: auto;
-    min-height: 220px;
+    min-height: 0;
   }
 
-  .section-mapa-entregas .orden-entrega-panel {
-    flex: 0 1 auto;
-    max-height: 42%;
-    overflow: auto;
+  .section-orden-entrega {
+    flex: 0 0 auto;
+    height: fit-content;
+  }
+
+  .section-orden-entrega .orden-entrega-panel {
+    background: transparent;
+    border: none;
+    padding: 0;
+    max-height: none;
+    overflow: visible;
   }
 }
 

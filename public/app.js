@@ -1670,27 +1670,26 @@ function scrollToTopApp() {
   window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
-function scrollToMapaApp() {
-  const el = document.getElementById('sectionMapaEntregas');
+function elementoUltimoPedido() {
+  const cards = document.querySelectorAll('#listaPedidos .pedido');
+  if (cards.length > 0) return cards[cards.length - 1];
+  return document.getElementById('sectionListaPedidos');
+}
+
+function scrollAlUltimoPedidoApp() {
+  const el = elementoUltimoPedido();
   if (!el) return;
-  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  window.setTimeout(() => {
-    try {
-      if (mapa && typeof mapa.invalidateSize === 'function') mapa.invalidateSize();
-    } catch (_e) {}
-  }, 450);
+  el.scrollIntoView({ behavior: 'smooth', block: 'end' });
 }
 
 let fabNavegacionScrollRaf = null;
 
-function seccionMapaEstaEnVista() {
-  const el = document.getElementById('sectionMapaEntregas');
-  if (!el) return false;
+function ultimoPedidoEstaEnVista() {
+  const el = elementoUltimoPedido();
+  if (!el) return true;
   const r = el.getBoundingClientRect();
   const vh = window.innerHeight || 1;
-  const overlap = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
-  if (overlap < vh * 0.18) return false;
-  return r.top < vh * 0.72 && r.bottom > vh * 0.2;
+  return r.top >= 0 && r.bottom <= vh + 8;
 }
 
 function actualizarVisibilidadFabNavegacion() {
@@ -1704,30 +1703,42 @@ function actualizarVisibilidadFabNavegacion() {
     fabUp.setAttribute('aria-hidden', mostrar ? 'false' : 'true');
   }
   if (fabMap) {
-    const enMapa = seccionMapaEstaEnVista();
-    fabMap.classList.toggle('fab-app-btn--hidden', enMapa);
-    fabMap.setAttribute('aria-hidden', enMapa ? 'true' : 'false');
+    const enUltimo = ultimoPedidoEstaEnVista();
+    fabMap.classList.toggle('fab-app-btn--hidden', enUltimo);
+    fabMap.setAttribute('aria-hidden', enUltimo ? 'true' : 'false');
   }
 }
 
 function ajustarAltoSeccionMapa() {
   const lista = document.getElementById('sectionListaPedidos');
   const mapaSec = document.getElementById('sectionMapaEntregas');
-  const resumen = document.querySelector('.section-resumen-dia');
   if (!lista || !mapaSec) return;
   if (window.innerWidth < 1280) {
     mapaSec.style.height = '';
     mapaSec.style.maxHeight = '';
+    const mapaEl = document.getElementById('mapa');
+    if (mapaEl) mapaEl.style.height = '';
     return;
   }
-  const gap = 24;
-  const extra = 40;
-  const inicio = resumen ? resumen.getBoundingClientRect().bottom + gap : mapaSec.getBoundingClientRect().top;
-  const fin = lista.getBoundingClientRect().bottom + extra;
-  const alto = Math.max(320, Math.round(fin - inicio));
-  mapaSec.style.height = `${alto}px`;
-  mapaSec.style.maxHeight = `${alto}px`;
-  if (mapa && typeof mapa.invalidateSize === 'function') mapa.invalidateSize();
+  mapaSec.style.height = 'auto';
+  mapaSec.style.maxHeight = 'none';
+  const mapaEl = document.getElementById('mapa');
+  if (mapaEl) mapaEl.style.height = '0px';
+  requestAnimationFrame(() => {
+    const listaBottom = lista.getBoundingClientRect().bottom;
+    const secTop = mapaSec.getBoundingClientRect().top;
+    const altoSeccion = Math.max(220, Math.round(listaBottom - secTop + 16));
+    mapaSec.style.height = `${altoSeccion}px`;
+    mapaSec.style.maxHeight = `${altoSeccion}px`;
+    if (mapaEl) {
+      const titulo = mapaSec.querySelector('h2');
+      const estilo = getComputedStyle(mapaSec);
+      const pad = (parseFloat(estilo.paddingTop) || 0) + (parseFloat(estilo.paddingBottom) || 0);
+      const tituloH = titulo ? titulo.offsetHeight + 12 : 0;
+      mapaEl.style.height = `${Math.max(140, altoSeccion - pad - tituloH)}px`;
+    }
+    if (mapa && typeof mapa.invalidateSize === 'function') mapa.invalidateSize();
+  });
 }
 
 function programarAjusteAltoMapa() {
@@ -8642,8 +8653,8 @@ function geocodificarDireccion(direccion, pedidoId, productos, callback) {
 function ajustarVistaMapa() {
   if (mapaAjustado || marcadores.length === 0) return;
   const group = new L.featureGroup(marcadores.map(item => item.marker));
-  mapa.fitBounds(group.getBounds().pad(0.18));
-  if (marcadores.length === 1) mapa.setZoom(15);
+  mapa.fitBounds(group.getBounds().pad(0.28));
+  if (marcadores.length === 1) mapa.setZoom(14);
   mapaAjustado = true;
 }
 
