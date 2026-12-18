@@ -948,19 +948,23 @@ function programarSyncPedidosRemoto() {
   }, 450);
 }
 
+function hayPedidoPendienteDeServidor() {
+  return (pedidos || []).some((p) => p && p.pendienteServidor && !pedidoEstaEliminado(p));
+}
+
 async function forzarSyncPedidosAhora() {
   if (!sesionUsuario || !appEstaOnline()) return;
   if (syncRemotoTimer) {
     clearTimeout(syncRemotoTimer);
     syncRemotoTimer = null;
   }
-  let guard = 0;
-  while (guard < 8 && (syncPedidosEnCurso || hayPedidosSyncPendiente())) {
-    guard += 1;
+  const limite = Date.now() + 20000;
+  while (Date.now() < limite) {
     if (syncPedidosEnCurso) {
       await new Promise((resolve) => setTimeout(resolve, 40));
       continue;
     }
+    if (!hayPedidosSyncPendiente() && !hayPedidoPendienteDeServidor()) return;
     await syncPedidosAlServidor();
   }
 }
@@ -4475,26 +4479,45 @@ async function asignarActivosBulkDesdeBarra() {
   await mostrarLoadingYEsperarPintado(mensajeCarga);
   try {
     await forzarSyncPedidosAhora();
-    const activos = pedidosDeTiendaActiva().filter((p) => !p.entregado && !p.cancelado);
-    const orderIds = activos
-      .map((p) => ({
-        id: Number(p.id),
-        tiendaId: idTiendaPedido(p),
-        storageId: idAlmacenPedido(p),
-      }))
-      .filter((ref) => ref.id > 0 || ref.storageId > 0);
+    const refsActivos = () =>
+      pedidosDeTiendaActiva()
+        .filter((p) => !p.entregado && !p.cancelado)
+        .map((p) => ({
+          id: Number(p.id),
+          tiendaId: idTiendaPedido(p),
+          storageId: idAlmacenPedido(p),
+        }))
+        .filter((ref) => ref.id > 0 || ref.storageId > 0);
+    let orderIds = refsActivos();
   if (orderIds.length === 0) {
     mostrarToast('No hay pedidos activos para asignar.', 'info');
     return;
   }
-    const clavesBulk = new Set(activos.map((p) => clavePedido(p)).filter(Boolean));
-    for (const p of pedidos) {
-      if (clavesBulk.has(clavePedido(p))) p.assignedTo = String(uid);
-    }
-    const respBulk = await apiJson('/api/orders/assign-bulk', {
+    const marcarAsignadosLocal = () => {
+      const clavesBulk = new Set(
+        pedidosDeTiendaActiva()
+          .filter((p) => !p.entregado && !p.cancelado)
+          .map((p) => clavePedido(p))
+          .filter(Boolean)
+      );
+      for (const p of pedidos) {
+        if (clavesBulk.has(clavePedido(p))) p.assignedTo = String(uid);
+      }
+    };
+    marcarAsignadosLocal();
+    let respBulk = await apiJson('/api/orders/assign-bulk', {
       method: 'POST',
       body: JSON.stringify({ userId: uid, orderIds }),
     });
+    if (Number(respBulk && respBulk.count) < orderIds.length) {
+      await forzarSyncPedidosAhora();
+      orderIds = refsActivos();
+      marcarAsignadosLocal();
+      respBulk = await apiJson('/api/orders/assign-bulk', {
+        method: 'POST',
+        body: JSON.stringify({ userId: uid, orderIds }),
+      });
+    }
     await refrescarPedidosDesdeApi();
     renderPedidos();
     actualizarMarcadores();

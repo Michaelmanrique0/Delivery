@@ -1745,29 +1745,10 @@ app.patch(
       res.status(400).json({ error: 'Id de pedido inválido' });
       return;
     }
-    const rows = await getAllOrdersRows();
-    const indice = indiceFilasPedidos(rows);
-    const ref = refPedidoAsignacion({
-      id: req.body?.id != null ? req.body.id : orderId,
-      tiendaId: req.body?.tiendaId,
-      storageId: req.body?.storageId != null ? req.body.storageId : orderId,
-    });
-    const existente = filaExistenteDePedido(ref, indice);
-    const row = existente ? rows.find((r) => r.id === existente.rowId) : rows.find((r) => r.id === orderId);
-    if (!row) {
-      res.status(404).json({ error: 'Pedido no encontrado' });
-      return;
-    }
-    const rowId = Number(row.id);
-    const p = parsePayloadRow(row);
-    if (!p) {
-      res.status(500).json({ error: 'Pedido corrupto' });
-      return;
-    }
-    const prevAssigned = p.assignedTo == null || String(p.assignedTo).trim() === '' ? null : String(p.assignedTo).trim();
     const assignUserId = req.body?.userId;
+    let uidAsignado = null;
     if (assignUserId === null || assignUserId === '' || assignUserId === undefined) {
-      p.assignedTo = null;
+      uidAsignado = null;
     } else {
       const uid = Number(assignUserId);
       if (!Number.isFinite(uid)) {
@@ -1779,19 +1760,42 @@ app.patch(
         res.status(400).json({ error: 'Solo puedes asignar a usuarios con rol mensajero' });
         return;
       }
-      p.assignedTo = String(uid);
+      uidAsignado = String(uid);
     }
-    p.storageId = rowId;
-    await upsertOrderRow(rowId, p);
+    await withOrdersWriteLock(async () => {
+      const rows = await getAllOrdersRows();
+      const indice = indiceFilasPedidos(rows);
+      const ref = refPedidoAsignacion({
+        id: req.body?.id != null ? req.body.id : orderId,
+        tiendaId: req.body?.tiendaId,
+        storageId: req.body?.storageId != null ? req.body.storageId : orderId,
+      });
+      const existente = filaExistenteDePedido(ref, indice);
+      const row = existente ? rows.find((r) => r.id === existente.rowId) : rows.find((r) => r.id === orderId);
+      if (!row) {
+        res.status(404).json({ error: 'Pedido no encontrado' });
+        return;
+      }
+      const rowId = Number(row.id);
+      const p = parsePayloadRow(row);
+      if (!p) {
+        res.status(500).json({ error: 'Pedido corrupto' });
+        return;
+      }
+      const prevAssigned = p.assignedTo == null || String(p.assignedTo).trim() === '' ? null : String(p.assignedTo).trim();
+      p.assignedTo = uidAsignado;
+      p.storageId = rowId;
+      await upsertOrderRow(rowId, p);
 
-    if (prevAssigned && prevAssigned !== String(p.assignedTo || '')) {
-      await quitarIdDeRutaMensajero(prevAssigned, rowId);
-    }
-    if (p.assignedTo) {
-      await sincronizarRutaMensajeroConservandoOrden(p.assignedTo);
-    }
-    await marcarCatalogoPedidosActualizado();
-    res.json({ order: p });
+      if (prevAssigned && prevAssigned !== String(p.assignedTo || '')) {
+        await quitarIdDeRutaMensajero(prevAssigned, rowId);
+      }
+      if (p.assignedTo) {
+        await sincronizarRutaMensajeroConservandoOrden(p.assignedTo);
+      }
+      await marcarCatalogoPedidosActualizado();
+      res.json({ order: p });
+    });
   })
 );
 
@@ -1820,42 +1824,44 @@ app.post(
       res.status(400).json({ error: 'orderIds debe ser un array no vacío' });
       return;
     }
-    const rows = await getAllOrdersRows();
-    const indice = indiceFilasPedidos(rows);
-    const prevPorPedido = new Map();
-    const vistos = new Set();
-    let asignadosN = 0;
-    for (const raw of orderIds) {
-      const existente = filaExistenteDePedido(refPedidoAsignacion(raw), indice);
-      if (!existente || vistos.has(existente.rowId)) continue;
-      vistos.add(existente.rowId);
-      const r = rows.find((row) => row.id === existente.rowId);
-      if (!r) continue;
-      const p = parsePayloadRow(r);
-      if (!p) continue;
-      const prev =
-        p.assignedTo == null || String(p.assignedTo).trim() === '' ? null : String(p.assignedTo).trim();
-      prevPorPedido.set(existente.rowId, prev);
-      p.assignedTo = String(uid);
-      p.storageId = existente.rowId;
-      await upsertOrderRow(existente.rowId, p);
-      asignadosN += 1;
-    }
-    const otros = new Set();
-    for (const prev of prevPorPedido.values()) {
-      if (prev && prev !== String(uid)) otros.add(prev);
-    }
-    for (const otroUid of otros) {
-      await sincronizarRutaMensajeroConservandoOrden(otroUid);
-    }
-    await sincronizarRutaMensajeroConservandoOrden(uid);
-    await marcarCatalogoPedidosActualizado();
+    await withOrdersWriteLock(async () => {
+      const rows = await getAllOrdersRows();
+      const indice = indiceFilasPedidos(rows);
+      const prevPorPedido = new Map();
+      const vistos = new Set();
+      let asignadosN = 0;
+      for (const raw of orderIds) {
+        const existente = filaExistenteDePedido(refPedidoAsignacion(raw), indice);
+        if (!existente || vistos.has(existente.rowId)) continue;
+        vistos.add(existente.rowId);
+        const r = rows.find((row) => row.id === existente.rowId);
+        if (!r) continue;
+        const p = parsePayloadRow(r);
+        if (!p) continue;
+        const prev =
+          p.assignedTo == null || String(p.assignedTo).trim() === '' ? null : String(p.assignedTo).trim();
+        prevPorPedido.set(existente.rowId, prev);
+        p.assignedTo = String(uid);
+        p.storageId = existente.rowId;
+        await upsertOrderRow(existente.rowId, p);
+        asignadosN += 1;
+      }
+      const otros = new Set();
+      for (const prev of prevPorPedido.values()) {
+        if (prev && prev !== String(uid)) otros.add(prev);
+      }
+      for (const otroUid of otros) {
+        await sincronizarRutaMensajeroConservandoOrden(otroUid);
+      }
+      await sincronizarRutaMensajeroConservandoOrden(uid);
+      await marcarCatalogoPedidosActualizado();
 
-    res.json({
-      ok: true,
-      assignedTo: String(uid),
-      count: asignadosN,
-      requested: orderIds.length,
+      res.json({
+        ok: true,
+        assignedTo: String(uid),
+        count: asignadosN,
+        requested: orderIds.length,
+      });
     });
   })
 );
