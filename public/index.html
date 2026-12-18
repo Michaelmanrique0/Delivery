@@ -343,7 +343,7 @@
 
   <nav class="fab-navegacion-app" aria-label="Accesos rápidos de página">
     <button type="button" id="fabNavegacionArriba" class="fab-app-btn fab-app-btn--hidden" data-lucide="arrow-up" onclick="scrollToTopApp()" title="Ir arriba" aria-label="Ir al inicio de la página" aria-hidden="true"></button>
-    <button type="button" id="fabNavegacionMapa" class="fab-app-btn fab-app-btn--mapa" data-lucide="arrow-down" onclick="scrollAlUltimoPedidoApp()" title="Ir al último pedido" aria-label="Ir al último pedido"></button>
+    <button type="button" id="fabNavegacionMapa" class="fab-app-btn fab-app-btn--mapa" data-lucide="arrow-down" onclick="accionFabMapaOUltimoPedido()" title="Ir al mapa" aria-label="Ir al mapa"></button>
   </nav>
   </div>
 
@@ -447,11 +447,11 @@
 
 <script src="ui/lucide.js?v=20261106bento"></script>
 <script src="ui/theme.js?v=20261106bento"></script>
-<script src="app.js?v=20261215puntos" defer></script>
+<script src="app.js?v=20261218fab" defer></script>
 <script>
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', function () {
-    navigator.serviceWorker.register('./sw.js?v=20261215puntos').catch(function (err) {
+    navigator.serviceWorker.register('./sw.js?v=20261218fab').catch(function (err) {
       console.warn('[sw] No se pudo registrar:', err);
     });
   });

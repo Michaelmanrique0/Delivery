@@ -1667,7 +1667,14 @@ function mostrarToast(_mensaje, _tipo = 'info', _duracionMs = 5200) {
 }
 
 function scrollToTopApp() {
-  window.scrollTo({ top: 0, behavior: 'smooth' });
+  const subir = () => {
+    window.scrollTo(0, 0);
+    if (document.documentElement) document.documentElement.scrollTop = 0;
+    if (document.body) document.body.scrollTop = 0;
+  };
+  subir();
+  requestAnimationFrame(subir);
+  window.setTimeout(subir, 80);
 }
 
 function elementoUltimoPedido() {
@@ -1680,6 +1687,36 @@ function scrollAlUltimoPedidoApp() {
   const el = elementoUltimoPedido();
   if (!el) return;
   el.scrollIntoView({ behavior: 'smooth', block: 'end' });
+}
+
+function scrollToMapaApp() {
+  const el = document.getElementById('sectionMapaEntregas');
+  if (!el) return;
+  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  window.setTimeout(() => {
+    try {
+      if (mapa && typeof mapa.invalidateSize === 'function') mapa.invalidateSize();
+    } catch (_e) {}
+  }, 450);
+}
+
+function mapaEstaEnVista() {
+  const el = document.getElementById('mapa');
+  if (!el) return false;
+  const principal = document.getElementById('appVistaPrincipal');
+  if (principal && getComputedStyle(principal).display === 'none') return false;
+  const r = el.getBoundingClientRect();
+  const vh = window.innerHeight || 1;
+  const vw = window.innerWidth || 1;
+  const visibleH = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
+  const visibleW = Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0));
+  if (visibleH <= 0 || visibleW <= 0 || r.height <= 0) return false;
+  return visibleH >= Math.min(72, r.height * 0.28);
+}
+
+function accionFabMapaOUltimoPedido() {
+  if (!mapaEstaEnVista()) scrollToMapaApp();
+  else scrollAlUltimoPedidoApp();
 }
 
 let fabNavegacionScrollRaf = null;
@@ -1703,9 +1740,13 @@ function actualizarVisibilidadFabNavegacion() {
     fabUp.setAttribute('aria-hidden', mostrar ? 'false' : 'true');
   }
   if (fabMap) {
-    const enUltimo = ultimoPedidoEstaEnVista();
-    fabMap.classList.toggle('fab-app-btn--hidden', enUltimo);
-    fabMap.setAttribute('aria-hidden', enUltimo ? 'true' : 'false');
+    const mapaVisible = mapaEstaEnVista();
+    const etiqueta = mapaVisible ? 'Ir al último pedido' : 'Ir al mapa';
+    fabMap.title = etiqueta;
+    fabMap.setAttribute('aria-label', etiqueta);
+    const ocultar = mapaVisible && ultimoPedidoEstaEnVista();
+    fabMap.classList.toggle('fab-app-btn--hidden', ocultar);
+    fabMap.setAttribute('aria-hidden', ocultar ? 'true' : 'false');
   }
 }
 
@@ -2225,16 +2266,27 @@ function toggleMenuUsuario(ev) {
   btn.setAttribute('aria-expanded', abierto ? 'false' : 'true');
 }
 
+function paginaAppVisible(el) {
+  if (!el) return false;
+  const estilo = window.getComputedStyle(el);
+  return estilo.display !== 'none' && estilo.visibility !== 'hidden';
+}
+
 /** Menú hamburguesa: vista principal (pedidos / mapa) y scroll al inicio. */
 function menuIrAlInicio() {
   cerrarMenuUsuario();
-  const page = document.getElementById('pageUsuariosRoles');
-  const enUsuariosRoles = page && page.style.display === 'block';
-  if (enUsuariosRoles) {
+  const pageHist = document.getElementById('pageHistorialEntregas');
+  const pageUsers = document.getElementById('pageUsuariosRoles');
+  if (paginaAppVisible(pageHist)) {
+    cerrarPaginaHistorialEntregas();
+  } else if (paginaAppVisible(pageUsers) || document.getElementById('preRestoreUsuariosRolesStyle')) {
+    quitarEstiloPreRestoreUsuariosRoles();
     cerrarPaginaUsuariosRoles();
-    return;
+  } else {
+    limpiarVistaAppSesion();
   }
-  limpiarVistaAppSesion();
+  const activo = document.activeElement;
+  if (activo && typeof activo.blur === 'function') activo.blur();
   scrollToTopApp();
 }
 
