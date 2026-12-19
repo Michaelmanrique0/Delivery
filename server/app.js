@@ -1199,7 +1199,7 @@ function serializarTiendaCatalogo(t) {
   if (!telefonoConfirmacion && id === TIENDA_ID_DEFAULT) {
     telefonoConfirmacion = TELEFONO_CONFIRMACION_DEFAULT;
   }
-  return { id, nombre, telefonoConfirmacion };
+  return { id, nombre, telefonoConfirmacion, avisoPorNombre: !!(t && t.avisoPorNombre) };
 }
 
 async function asegurarCatalogoTiendas() {
@@ -1262,12 +1262,12 @@ app.post(
     }
     const id = `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
     const telefonoConfirmacion = normalizarTelefonoConfirmacion(req.body?.telefonoConfirmacion);
-    catalogo.tiendas.push({ id, nombre, telefonoConfirmacion });
+    catalogo.tiendas.push({ id, nombre, telefonoConfirmacion, avisoPorNombre: false });
     await setMeta(TIENDAS_META_KEY, JSON.stringify(catalogo));
     const mapa = await mapaTiendaActivaUsuarios();
     mapa[String(req.user.id)] = id;
     await setMeta(TIENDA_ACTIVA_META_KEY, JSON.stringify(mapa));
-    const tienda = serializarTiendaCatalogo({ id, nombre, telefonoConfirmacion });
+    const tienda = serializarTiendaCatalogo({ id, nombre, telefonoConfirmacion, avisoPorNombre: false });
     res.status(201).json({
       ok: true,
       tienda,
@@ -1324,10 +1324,13 @@ app.put(
       res.status(400).json({ error: 'Ya hay una tienda con ese nombre.' });
       return;
     }
+    const avisoPorNombre =
+      typeof req.body?.avisoPorNombre === 'boolean' ? req.body.avisoPorNombre : !!actual.avisoPorNombre;
     catalogo.tiendas[ix] = serializarTiendaCatalogo({
       ...actual,
       nombre,
       telefonoConfirmacion,
+      avisoPorNombre,
     });
     await setMeta(TIENDAS_META_KEY, JSON.stringify(catalogo));
     res.json({ ok: true, tienda: catalogo.tiendas[ix], tiendas: catalogo.tiendas });

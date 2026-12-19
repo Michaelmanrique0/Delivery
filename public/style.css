@@ -2636,6 +2636,12 @@ html.dark .pedido.cancelado .pedido-numero {
   color: var(--text-muted);
 }
 
+.tienda-admin-aviso-modo {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
 .tienda-admin-card-acciones {
   display: flex;
   flex-wrap: wrap;

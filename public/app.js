@@ -187,6 +187,20 @@ function tiendaPorId(tiendaId) {
   return catalogoTiendas.find((x) => String(x.id) === tid) || null;
 }
 
+function tiendaAvisaPorNombre(tiendaId) {
+  const t = tiendaPorId(tiendaId);
+  return !!(t && t.avisoPorNombre);
+}
+
+function etiquetaPedidoParaTienda(pedido) {
+  const id = pedido && pedido.id != null ? pedido.id : 'N/A';
+  const nombre = String(pedido?.nombre || '').trim();
+  if (pedido && tiendaAvisaPorNombre(idTiendaPedido(pedido)) && nombre) {
+    return `Pedido de ${nombre}`;
+  }
+  return `Pedido #${id}`;
+}
+
 function digitosTelefonoConfirmacionTienda(tiendaId) {
   const t = tiendaPorId(tiendaId);
   const n = String((t && t.telefonoConfirmacion) || '').replace(/\D/g, '');
@@ -241,6 +255,57 @@ async function guardarTiendaAdminDesdeCard(card, id) {
     mostrarToast(`Tienda «${nombre}» actualizada.`, 'success');
   } catch (e) {
     if (err) err.textContent = String(e.message || e);
+  }
+}
+
+function abrirFormaAvisoTienda(id) {
+  if (!esSesionAdmin() || !id) return;
+  const t = tiendaPorId(id);
+  const nombre = (t && t.nombre) || 'esta tienda';
+  const actual = t && t.avisoPorNombre ? 'por nombre del cliente' : 'por número de pedido';
+  mostrarModalDecision({
+    titulo: 'Forma de aviso a la tienda',
+    texto:
+      `Tienda «${nombre}». Ahora avisa ${actual}.\n\n` +
+      'Por nombre, el entregado y los problemas del envío dirán «Pedido de» y el nombre del cliente, con el pago, los productos y el resto del mensaje.',
+    textoConfirmar: 'Por nombre del cliente',
+    textoSecundario: 'Por número de pedido',
+    textoCancelar: 'Cerrar',
+    mostrarSecundario: true,
+    claseConfirmar: 'btn-primary',
+    claseSecundario: 'btn-info',
+    onConfirmar: () => {
+      void guardarFormaAvisoTienda(id, true);
+    },
+    onSecundario: () => {
+      void guardarFormaAvisoTienda(id, false);
+    },
+    onCancelar: () => {},
+  });
+}
+
+async function guardarFormaAvisoTienda(id, avisoPorNombre) {
+  if (!esSesionAdmin() || !id) return;
+  const t = tiendaPorId(id);
+  if (!t) return;
+  try {
+    const data = await apiJson(`/api/tiendas/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        nombre: t.nombre,
+        telefonoConfirmacion: t.telefonoConfirmacion || '',
+        avisoPorNombre: !!avisoPorNombre,
+      }),
+    });
+    aplicarCatalogoTiendasDesdeRespuesta(data);
+    mostrarToast(
+      avisoPorNombre
+        ? `«${t.nombre}» avisará por el nombre del cliente.`
+        : `«${t.nombre}» avisará por el número de pedido.`,
+      'success'
+    );
+  } catch (e) {
+    mostrarToast(String(e.message || e), 'error');
   }
 }
 
@@ -356,12 +421,20 @@ function enlazarAccionesTiendaAdmin(host) {
   host.querySelectorAll('.tienda-admin-card').forEach((card) => {
     const id = card.getAttribute('data-tienda-id');
     const btnG = card.querySelector('.tienda-admin-guardar');
+    const btnA = card.querySelector('.tienda-admin-aviso');
     const btnE = card.querySelector('.tienda-admin-eliminar');
     if (btnG) {
       btnG.addEventListener('click', (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
         void guardarTiendaAdminDesdeCard(card, id);
+      });
+    }
+    if (btnA) {
+      btnA.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        abrirFormaAvisoTienda(id);
       });
     }
     if (btnE && !btnE.disabled) {
@@ -399,8 +472,10 @@ function htmlFichaTiendaAdmin(t, conRadio) {
     `<input type="text" class="ui-input tienda-admin-telefono" inputmode="numeric" maxlength="15" value="${escapeHtmlAttr(tel)}" placeholder="10 dígitos" autocomplete="off">` +
     `</label>` +
     `</div>` +
+    `<p class="tienda-admin-aviso-modo">Aviso a la tienda: ${t.avisoPorNombre ? 'por nombre del cliente' : 'por número de pedido'}</p>` +
     `<div class="tienda-admin-card-acciones">` +
     `<button type="button" class="btn-primary rounded-2xl tienda-admin-guardar">${uiIcon('square-pen')} Guardar</button>` +
+    `<button type="button" class="btn-info rounded-2xl tienda-admin-aviso">${uiIcon('megaphone')} Forma de aviso</button>` +
     `<button type="button" class="btn-danger rounded-2xl tienda-admin-eliminar"${puedeBorrar ? '' : ' disabled'}>${uiIcon('x')} Eliminar</button>` +
     `</div>` +
     `</article>`
@@ -2796,6 +2871,11 @@ function pedidoSinNumeroTelefono(pedido) {
   return !digitosTelefonoLocalCelular(texto);
 }
 
+/** No hay un celular de 10 dígitos con el que se pueda notificar al cliente. */
+function pedidoSinTelefonoParaNotificar(pedido) {
+  return obtenerTelefonosPedido(pedido).length === 0;
+}
+
 function obtenerTelefonosPedido(pedido) {
   if (!pedido) return [];
   const partes = [];
@@ -4613,12 +4693,20 @@ function crearTarjetaPedido(pedido, index) {
     adminUi && pedido.cancelado
       ? `<button class="btn-success" onclick="reactivarPedidoCancelado(${index})">${uiIcon('rotate-ccw')} Reactivar pedido</button>`
       : '';
+  const yaNotificadoPendiente =
+    !pedido.enCurso &&
+    !pedido.entregado &&
+    !pedido.cancelado &&
+    !pedidoSinTelefonoParaNotificar(pedido) &&
+    (!!pedido.notificadoEnCamino || pedidoEsperaEnrutarTrasNotificar(pedido.id, idTiendaPedido(pedido)));
   const btnNotificarHtml =
-    etapaActual === 'notificar'
+    etapaActual === 'notificar' && !yaNotificadoPendiente
       ? `<button class="btn-notify" onclick="notificarEnCamino(${index}, ${pedido.id}, { abrirEnrutarDespues: true, directoWhatsApp: true, forzarReenvio: true })">${uiIcon('megaphone')} Notificar</button>`
       : '';
-  const btnNotificarNuevamenteHtml = '';
-  const btnEnrutarHtml = etapaActual === 'enrutar'
+  const btnNotificarNuevamenteHtml = yaNotificadoPendiente
+    ? `<button class="btn-notify" onclick="notificarEnCamino(${index}, ${pedido.id}, { abrirEnrutarDespues: false, directoWhatsApp: true, forzarReenvio: true })">${uiIcon('megaphone')} Volver a notificar</button>`
+    : '';
+  const btnEnrutarHtml = etapaActual === 'enrutar' || yaNotificadoPendiente
     ? `<button class="btn-route" onclick="enrutarConApps(${index}, ${pedido.id})">${uiIcon('route')} Enrutar</button>`
     : '';
   const btnEnrutarNuevamenteHtml =
@@ -5287,7 +5375,7 @@ function mensajeCancelacionParaTienda(pedido) {
   const dir = String(pedido?.direccion || '').trim() || 'No especificada';
   const valor = obtenerValorAReclamarPedido(pedido).toLocaleString('es-CO');
   const productos = textoProductosEntregaParaSoporte(pedido);
-  return `Pedido #${id} cancelado
+  return `${etiquetaPedidoParaTienda(pedido)} cancelado
 Cliente: ${nombre}
 Teléfono: ${tel}
 Dirección: ${dir}
@@ -5360,10 +5448,56 @@ function marcarEntregado(index) {
   return persistirHistorialTrasCierrePedido(pedido);
 }
 
+function pedidosEnRutaDeTienda(pedidoActual) {
+  const claveActual = pedidoActual ? clavePedido(pedidoActual) : '';
+  return pedidosDeTiendaActiva().filter((p) => {
+    if (!p || !p.enCurso || p.entregado || p.cancelado) return false;
+    if (claveActual && clavePedido(p) === claveActual) return false;
+    return true;
+  });
+}
+
+function textoPedidosEnRuta(lista) {
+  return (lista || [])
+    .map((p) => {
+      const nombre = String(p.nombre || '').trim();
+      return nombre ? `#${p.id} (${nombre})` : `#${p.id}`;
+    })
+    .join(', ');
+}
+
+function confirmarPasoAEnRuta(pedido, continuar) {
+  if (typeof continuar !== 'function') return;
+  if (!pedido || pedido.enCurso) {
+    continuar();
+    return;
+  }
+  const otros = pedidosEnRutaDeTienda(pedido);
+  if (otros.length === 0) {
+    continuar();
+    return;
+  }
+  const uno = otros.length === 1;
+  mostrarModalDecision({
+    titulo: uno ? 'Ya hay un pedido en ruta' : 'Ya hay pedidos en ruta',
+    texto:
+      (uno
+        ? `El pedido ${textoPedidosEnRuta(otros)} está en la sección de en ruta.`
+        : `Los pedidos ${textoPedidosEnRuta(otros)} están en la sección de en ruta.`) +
+      '\n\n¿Estás seguro de que quieres poner otro pedido en ruta?',
+    textoConfirmar: 'Sí',
+    textoCancelar: 'No',
+    mostrarSecundario: false,
+    claseConfirmar: 'btn-route',
+    onConfirmar: () => continuar(),
+    onCancelar: () => {},
+  });
+}
+
 function marcarEnCurso(index) {
   const pedido = pedidos[index];
   if (!pedido || pedido.entregado || pedido.cancelado) return;
-  if (!pedido.notificadoEnCamino && !pedidoSinNumeroTelefono(pedido)) return;
+  if (!pedido.notificadoEnCamino && !pedidoSinTelefonoParaNotificar(pedido)) return;
   const estabaEnCurso = !!pedido.enCurso;
   if (pedido.posicionPendiente == null) pedido.posicionPendiente = index;
   pedido.enCurso = true;
@@ -5412,6 +5546,22 @@ function marcarRegresarAEnRuta(index) {
 
   // Desde finalizado → en ruta
   if (pedido.entregado) {
+    confirmarPasoAEnRuta(pedido, () => marcarRegresarAEnRutaConfirmado(index));
+    return;
+  }
+
+  // Desde en destino → en ruta
+  if (!pedido.enCurso || !pedido.llegoDestino) return;
+  pedido.llegoDestino = false;
+  guardarPedidos();
+  renderPedidos();
+  actualizarMarcadores();
+  mostrarToast(`Pedido #${pedido.id} regresó a en ruta.`, 'info');
+}
+
+function marcarRegresarAEnRutaConfirmado(index) {
+  const pedido = pedidos[index];
+  if (!pedido || pedido.cancelado || !pedido.entregado) return;
     pedido.entregado = false;
     pedido.noEntregado = false;
     pedido.envioRecogido = false;
@@ -5439,16 +5589,6 @@ function marcarRegresarAEnRuta(index) {
     actualizarMarcadores();
     if (fechaPrev) void sincronizarHistorialPorFecha(fechaPrev);
     mostrarToast(`Pedido #${pedido.id} regresó a en ruta.`, 'info');
-    return;
-  }
-
-  // Desde en destino → en ruta
-  if (!pedido.enCurso || !pedido.llegoDestino) return;
-  pedido.llegoDestino = false;
-  guardarPedidos();
-  renderPedidos();
-  actualizarMarcadores();
-  mostrarToast(`Pedido #${pedido.id} regresó a en ruta.`, 'info');
 }
 
 function marcarNoEntregado(index) {
@@ -6048,7 +6188,7 @@ function confirmarMensajeSoporteFaltanProductos() {
     }
   }
   const faltantesTxt = lineasFaltantes.join('\n');
-  const mensaje = `Pedido #${idPedido}\nEl cliente indica que le hacen falta productos.\nFaltante(s):\n${faltantesTxt}\nProducto(s) del pedido:\n${productosPedido}`;
+  const mensaje = `${etiquetaPedidoParaTienda(pedido)}\nEl cliente indica que le hacen falta productos.\nFaltante(s):\n${faltantesTxt}\nProducto(s) del pedido:\n${productosPedido}`;
   const wa = obtenerSoporteWhatsApp(pedido);
   abrirWhatsAppPreferirApp(wa, mensaje);
   cerrarModalMensajeSoporte();
@@ -6071,7 +6211,7 @@ function confirmarMensajeSoportePersonalizado() {
   }
   const idPedido = pedido.id != null ? pedido.id : 'N/A';
   const productosTxt = textoProductosEntregaParaSoporte(pedido);
-  const mensaje = `El pedido #${idPedido} ${limpio}\nProductos a entregar:\n${productosTxt}`;
+  const mensaje = `${etiquetaPedidoParaTienda(pedido)} ${limpio}\nProductos a entregar:\n${productosTxt}`;
   const wa = obtenerSoporteWhatsApp(pedido);
   void copiarTextoAlPortapapeles(mensaje, 'Mensaje copiado. Pégalo en el chat de WhatsApp.').then((copiado) => {
     if (copiado) abrirWhatsAppChat(wa);
@@ -6087,20 +6227,20 @@ function cerrarModalMensajeSoporte() {
 }
 
 function construirMensajeSoporte(pedido, tipoProblema) {
-  const idPedido = pedido.id || 'N/A';
+  const etiqueta = etiquetaPedidoParaTienda(pedido);
   const productos = textoProductosEntregaParaSoporte(pedido);
 
   if (tipoProblema === 'no_enviado') {
-    return `Pedido #${idPedido}\nNo enviado.\nProducto(s):\n${productos}`;
+    return `${etiqueta}\nNo enviado.\nProducto(s):\n${productos}`;
   }
   if (tipoProblema === 'pago_reportado') {
-    return `Pedido #${idPedido}\nCliente me indica que ya realizó el pago. ¿Me confirma?\nProducto(s):\n${productos}`;
+    return `${etiqueta}\nCliente me indica que ya realizó el pago. ¿Me confirma?\nProducto(s):\n${productos}`;
   }
   if (tipoProblema === 'producto_incorrecto') {
-    return `Pedido #${idPedido}\nEl producto no es el que solicitó el cliente.\nProducto(s) enviado(s):\n${productos}`;
+    return `${etiqueta}\nEl producto no es el que solicitó el cliente.\nProducto(s) enviado(s):\n${productos}`;
   }
   if (tipoProblema === 'cliente_no_responde') {
-    return `El pedido #${idPedido} Cliente no responde\nProductos a entregar:\n${productos}`;
+    return `${etiqueta} Cliente no responde\nProductos a entregar:\n${productos}`;
   }
 
   return null;
@@ -6461,10 +6601,11 @@ function textoMetodoPagoEntregaPedido(pedido) {
   return 'No especificado';
 }
 
-function construirMensajeEntregaRegistrada(pedido) {
+function construirMensajeEntregaRegistrada(pedido, paraTienda) {
   if (!pedido) return '';
-  if (pedido.mensajeEntregaPorteria) return String(pedido.mensajeEntregaPorteria);
+  if (paraTienda && pedido.mensajeEntregaPorteria) return String(pedido.mensajeEntregaPorteria);
   const pedidoId = pedido.id != null ? pedido.id : 'N/A';
+  const etiqueta = paraTienda ? etiquetaPedidoParaTienda(pedido) : `Pedido #${pedidoId}`;
   const montoNequi = Number(pedido.montoNequi || 0);
   const montoDav = Number(pedido.montoDaviplata || 0);
   const montoEfectivo = Number(pedido.montoEfectivo || 0);
@@ -6502,7 +6643,7 @@ function construirMensajeEntregaRegistrada(pedido) {
     if (montoDav) partes.push(`Daviplata ${formatearMontoConSigno(montoDav)}`);
     if (partes.length) lineasDesglose = `\nDesglose: ${partes.join(' · ')}`;
   }
-  return `Pedido #${pedidoId} entregado${detalleEntrega ? `\n${detalleEntrega}` : ''}
+  return `${etiqueta} entregado${detalleEntrega ? `\n${detalleEntrega}` : ''}
 Monto recibido: ${detalleMonto}${lineasDesglose}
 ${lineaValor}
 ${lineaCambio}
@@ -6539,7 +6680,7 @@ function pieMensajeClientePorteria() {
 }
 
 function construirMensajeEntregaPorteriaCliente(pedido) {
-  const base = construirMensajeEntregaRegistrada(pedido);
+  const base = construirMensajeEntregaRegistrada(pedido, false);
   if (!base) return pieMensajeClientePorteria();
   return `${base}\n\n${pieMensajeClientePorteria()}`;
 }
@@ -6782,7 +6923,7 @@ function construirMensajeNoEntregadoTienda(pedido, pedidoId, enUbicacion, motivo
     ? 'Estuve en el punto de entrega'
     : 'No fui al punto de entrega';
   const motivoTxt = String(motivo || '').trim();
-  return `Pedido #${pedidoId} no entregado
+  return `${etiquetaPedidoParaTienda(pedido)} no entregado
 Ubicación: ${ubicacionTxt}
 Motivo: ${motivoTxt}
 Producto(s):
@@ -7033,7 +7174,7 @@ function construirMensajeDevolucionTienda(pedido) {
   const monto = Number(pedido.montoDevolucion || 0);
   const medio = textoMedioDevolucionCliente(pedido.metodoDevolucion);
   const productos = textoProductosEntregaParaSoporte(pedido);
-  return `Pedido #${pedidoId} — devolución al cliente
+  return `${etiquetaPedidoParaTienda(pedido)} — devolución al cliente
 Monto a regresar: $${monto.toLocaleString('es-CO')}
 Método de devolución: ${medio}
 Producto(s):
@@ -7125,7 +7266,7 @@ async function registrarEntregaConPago(index, pedidoId, datosPago) {
       ...pedido,
       lugarEntregaFinal: 'porteria',
       porteriaRecibidoPor: recibidoPorSnap,
-    });
+    }, true);
     guardarEntregaPorteriaEnPedido(pedido, mensaje, recibidoPorSnap);
     pagoEntregadoPendiente = {
       index: null,
@@ -7151,7 +7292,7 @@ async function registrarEntregaConPago(index, pedidoId, datosPago) {
   }
 
   limpiarEntregaPorteriaEnPedido(pedido);
-  const mensaje = construirMensajeEntregaRegistrada(pedido);
+  const mensaje = construirMensajeEntregaRegistrada(pedido, true);
   pagoEntregadoPendiente = {
     index: null,
     pedidoId: null,
@@ -7560,7 +7701,7 @@ function obtenerEtapaPedidoUI(pedido) {
   if (!pedido.llegoDestino) return 'enRuta';
   return 'enDestino';
   }
-  if (pedidoSinNumeroTelefono(pedido)) return 'enrutar';
+  if (pedidoSinTelefonoParaNotificar(pedido)) return 'enrutar';
   return 'notificar';
 }
 
@@ -7570,6 +7711,17 @@ function abrirNavegacionConSelector(index, pedidoId) {
   const pedidoFinal = pedido || pedidos[indexFinal];
   if (!pedidoFinal) return;
 
+  const u = getUbicacionPedido(indexFinal, pedidoId);
+  if (!u) {
+    mostrarToast('No hay ubicación disponible para este pedido.', 'warning');
+    return;
+  }
+  confirmarPasoAEnRuta(pedidoFinal, () => abrirNavegacionConSelectorConfirmado(indexFinal, pedidoId));
+}
+
+function abrirNavegacionConSelectorConfirmado(indexFinal, pedidoId) {
+  const pedidoFinal = pedidos[indexFinal];
+  if (!pedidoFinal) return;
   const u = getUbicacionPedido(indexFinal, pedidoId);
   if (!u) {
     mostrarToast('No hay ubicación disponible para este pedido.', 'warning');
@@ -7634,6 +7786,17 @@ function abrirNavegacion(tipo, index, pedidoId) {
     return;
   }
 
+  confirmarPasoAEnRuta(pedidoFinal, () => abrirNavegacionConfirmada(tipo, indexFinal, pedidoId));
+}
+
+function abrirNavegacionConfirmada(tipo, indexFinal, pedidoId) {
+  const pedidoFinal = pedidos[indexFinal];
+  if (!pedidoFinal) return;
+  const u = getUbicacionPedido(indexFinal, pedidoId);
+  if (!u) {
+    mostrarToast('No hay ubicación disponible para este pedido.', 'warning');
+    return;
+  }
   marcarEnCurso(indexFinal);
 
   if (tipo === 'waze') {
@@ -7661,7 +7824,7 @@ function manejarNavegacionConNotificacion(index, pedidoId, tipoNavegacion) {
   if (
     !pedido.notificadoEnCamino &&
     !pedidoEsperaEnrutarTrasNotificar(pedidoId, idTiendaPedido(pedido)) &&
-    !pedidoSinNumeroTelefono(pedido)
+    !pedidoSinTelefonoParaNotificar(pedido)
   ) {
     void notificarEnCamino(indexFinal, pedidoId, {
       abrirEnrutarDespues: true,
@@ -7888,12 +8051,12 @@ function notificarSiguientePedido(excluirPedidoId) {
   mostrarModalDecision({
     titulo: 'Siguiente entrega',
     texto: `Tu siguiente pedido a entregar es el ${siguiente.id}.`,
-    textoConfirmar: pedidoSinNumeroTelefono(siguiente) ? 'Enrutar' : 'Notificar al cliente',
-    claseConfirmar: pedidoSinNumeroTelefono(siguiente) ? 'btn-route' : 'btn-notify',
+    textoConfirmar: pedidoSinTelefonoParaNotificar(siguiente) ? 'Enrutar' : 'Notificar al cliente',
+    claseConfirmar: pedidoSinTelefonoParaNotificar(siguiente) ? 'btn-route' : 'btn-notify',
     mostrarSecundario: false,
     textoCancelar: 'Cerrar',
     onConfirmar: () => {
-      if (pedidoSinNumeroTelefono(siguiente)) {
+      if (pedidoSinTelefonoParaNotificar(siguiente)) {
         enrutarConApps(indexSiguiente, siguiente.id);
         return;
       }
@@ -8119,13 +8282,8 @@ function mostrarModalEnrutarTrasNotificacion(indexFinal, pedidoId, opciones) {
       enrutarConApps(indexFinal, pedidoId);
     },
     onCancelar: () => {
-      const { pedido } = obtenerPedidoPorId(pedidoId, indexFinal);
       limpiarEsperaEnrutarTrasNotificacion();
-      if (pedido && !pedido.enCurso && !pedido.entregado && !pedido.cancelado) {
-        limpiarNotificacionEnCaminoPedido(pedido);
-        guardarPedidos();
-        renderPedidos();
-      }
+      renderPedidos();
     }
   });
 }
@@ -8373,15 +8531,18 @@ async function notificarEnCamino(index, pedidoId, opciones = {}) {
     return;
   }
 
-  limpiarNotificacionEnCaminoPedido(pedidoFinal);
+  if (!pedidoFinal.notificadoEnCamino) limpiarNotificacionEnCaminoPedido(pedidoFinal);
 
-  if (pedidoSinNumeroTelefono(pedidoFinal)) {
+  if (pedidoSinTelefonoParaNotificar(pedidoFinal)) {
     if (opciones && opciones.abrirEnrutarDespues) abrirNavegacion('apps', indexFinal, pedidoId);
     return;
   }
 
   const tels = obtenerTelefonosPedido(pedidoFinal);
-  if (!tels.length) { mostrarAvisoEnApp('No hay número de teléfono del cliente disponible', 'Notificación'); return; }
+  if (!tels.length) {
+    if (opciones && opciones.abrirEnrutarDespues) abrirNavegacion('apps', indexFinal, pedidoId);
+    return;
+  }
 
   await refrescarPaymentConfigDesdeServidor();
   const requiereMediosPago = montoACobrarParaNotificacionEnCamino(pedidoFinal) > 0;
