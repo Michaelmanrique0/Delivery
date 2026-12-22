@@ -91,6 +91,35 @@ function pedidosDeTiendaActiva() {
   return pedidos.filter((p) => idTiendaPedido(p) === tid);
 }
 
+/** El mensajero ve todos sus pedidos asignados. El admin sigue viendo solo la tienda activa. */
+function pedidosVistaOperacion() {
+  if (esSesionMensajero()) return pedidos.slice();
+  return pedidosDeTiendaActiva();
+}
+
+function agruparItemsPedidoPorTienda(items) {
+  const grupos = [];
+  const porId = new Map();
+  const ordenCatalogo = catalogoTiendas.map((t) => String(t.id));
+  for (const item of items || []) {
+    const pedido = item && item.pedido ? item.pedido : item;
+    if (!pedido) continue;
+    const tid = idTiendaPedido(pedido);
+    if (!porId.has(tid)) {
+      const grupo = { id: tid, nombre: nombreTiendaDePedido(pedido), items: [] };
+      porId.set(tid, grupo);
+      grupos.push(grupo);
+    }
+    porId.get(tid).items.push(item);
+  }
+  grupos.sort((a, b) => {
+    const ia = ordenCatalogo.indexOf(a.id);
+    const ib = ordenCatalogo.indexOf(b.id);
+    return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib);
+  });
+  return grupos;
+}
+
 function clavePedido(pedido) {
   const id = pedido && pedido.id != null ? Number(pedido.id) : NaN;
   if (!Number.isFinite(id) || id <= 0) return '';
@@ -155,6 +184,16 @@ function indicePedidoEnTienda(pedidoId, tiendaId) {
 }
 
 function indicePedidoVista(pedidoId) {
+  const n = Number(pedidoId);
+  if (esSesionMensajero() && Number.isFinite(n)) {
+    const porAlmacen = pedidos.findIndex((p) => idAlmacenPedido(p) === n);
+    if (porAlmacen >= 0) return porAlmacen;
+    const coincidencias = [];
+    pedidos.forEach((p, i) => {
+      if (Number(p.id) === n) coincidencias.push(i);
+    });
+    if (coincidencias.length === 1) return coincidencias[0];
+  }
   return indicePedidoEnTienda(pedidoId, tiendaActivaId);
 }
 
@@ -220,7 +259,10 @@ function pintarListaTiendasAdmin() {
 
 function aplicarCatalogoTiendasDesdeRespuesta(data) {
   if (Array.isArray(data && data.tiendas) && data.tiendas.length) catalogoTiendas = data.tiendas;
-  if (data && data.tiendaActivaId) tiendaActivaId = String(data.tiendaActivaId);
+  if (data && data.tiendaActivaId) {
+    tiendaActivaId = String(data.tiendaActivaId);
+    recordarEleccionTiendaLocal(tiendaActivaId, data.tiendaActivaAt || Date.now());
+  }
   if (!catalogoTiendas.some((t) => String(t.id) === String(tiendaActivaId))) {
     tiendaActivaId = catalogoTiendas[0] ? String(catalogoTiendas[0].id) : TIENDA_DEFAULT_ID;
   }
@@ -370,7 +412,29 @@ async function cargarTiendasDesdeApi() {
     return data;
   }
   catalogoTiendas = tiendas;
-  tiendaActivaId = String(data.tiendaActivaId || catalogoTiendas[0].id);
+  const servidorId = String(data.tiendaActivaId || catalogoTiendas[0].id);
+  const servidorAt = Number(data.tiendaActivaAt) || 0;
+  const elegida = leerEleccionTiendaLocal();
+  const localGana =
+    elegida &&
+    tiendaEstaEnCatalogo(elegida.id) &&
+    elegida.id !== servidorId &&
+    (!servidorAt || elegida.at >= servidorAt);
+  tiendaActivaId = localGana ? elegida.id : servidorId;
+  if (!tiendaEstaEnCatalogo(tiendaActivaId)) {
+    tiendaActivaId = catalogoTiendas[0] ? String(catalogoTiendas[0].id) : TIENDA_DEFAULT_ID;
+  }
+  if (localGana) {
+    recordarEleccionTiendaLocal(tiendaActivaId, elegida.at);
+    if (appEstaOnline()) {
+      void apiJson('/api/tiendas/activa', {
+        method: 'PUT',
+        body: JSON.stringify({ id: tiendaActivaId }),
+      }).catch((e) => console.error(e));
+    }
+  } else {
+    recordarEleccionTiendaLocal(tiendaActivaId, servidorAt || Date.now());
+  }
   guardarCatalogoTiendasLocal();
   actualizarTextoCabeceraUsuario();
   return data;
@@ -379,6 +443,40 @@ async function cargarTiendasDesdeApi() {
 function claveCacheTiendas() {
   const uid = sesionUsuario?.id || getAuthActiveUserId() || '0';
   return `deliveryTiendas_v1_${uid}`;
+}
+
+function claveEleccionTiendaLocal() {
+  const uid = sesionUsuario?.id || getAuthActiveUserId() || '0';
+  return `deliveryTiendaElegida_v1_${uid}`;
+}
+
+function leerEleccionTiendaLocal() {
+  try {
+    const raw = localStorage.getItem(claveEleccionTiendaLocal());
+    if (!raw) return null;
+    const data = JSON.parse(raw);
+    const id = String(data && data.id ? data.id : '').trim();
+    if (!id) return null;
+    return { id, at: Number(data.at) || 0 };
+  } catch (_e) {
+    return null;
+  }
+}
+
+function recordarEleccionTiendaLocal(id, at) {
+  const tid = String(id || '').trim();
+  if (!tid) return;
+  try {
+    localStorage.setItem(
+      claveEleccionTiendaLocal(),
+      JSON.stringify({ id: tid, at: Number(at) || Date.now() })
+    );
+  } catch (_e) {}
+}
+
+function tiendaEstaEnCatalogo(id) {
+  const tid = String(id || '').trim();
+  return !!tid && catalogoTiendas.some((t) => String(t.id) === tid);
 }
 
 function guardarCatalogoTiendasLocal() {
@@ -397,7 +495,9 @@ function cargarCatalogoTiendasLocal() {
     const data = JSON.parse(raw);
     if (!Array.isArray(data.tiendas) || !data.tiendas.length) return false;
     catalogoTiendas = data.tiendas;
-    if (data.tiendaActivaId) tiendaActivaId = String(data.tiendaActivaId);
+    const elegida = leerEleccionTiendaLocal();
+    if (elegida && tiendaEstaEnCatalogo(elegida.id)) tiendaActivaId = elegida.id;
+    else if (data.tiendaActivaId) tiendaActivaId = String(data.tiendaActivaId);
     return true;
   } catch (_e) {
     return false;
@@ -542,6 +642,7 @@ async function crearTiendaDesdeUI() {
       data.tiendaActivaId || data.tienda?.id || tiendaActivaId,
       Array.isArray(data.tiendas) ? data.tiendas : catalogoTiendas
     );
+    recordarEleccionTiendaLocal(tiendaActivaId, data.tiendaActivaAt || Date.now());
     if (input) input.value = '';
     if (inputTel) inputTel.value = '';
     pintarListaTiendasCambio();
@@ -582,6 +683,7 @@ async function confirmarCambioTienda() {
       data.tiendaActivaId || id,
       Array.isArray(data.tiendas) && data.tiendas.length ? data.tiendas : catalogoTiendas
     );
+    recordarEleccionTiendaLocal(tiendaActivaId, data.tiendaActivaAt || Date.now());
     renderPedidos();
     actualizarMarcadores();
     const pageHist = document.getElementById('pageHistorialEntregas');
@@ -982,7 +1084,7 @@ async function apiFetch(path, options = {}) {
   if (options.body && typeof options.body === 'string' && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }
-  return fetch(path, { ...options, headers });
+  return fetch(path, { cache: 'no-store', ...options, headers });
 }
 
 async function apiJson(path, options = {}) {
@@ -2794,9 +2896,11 @@ function actualizarBannerAvisosTelefono() {
   const host = document.getElementById('bannerAvisosTelefono');
   if (!host) return;
   const tid = String(tiendaActivaId || TIENDA_DEFAULT_ID);
-  const pendientes = pedidos.filter(
-    (p) => p && p.avisoTelefono && !p.cancelado && idTiendaPedido(p) === tid
-  );
+  const pendientes = pedidos.filter((p) => {
+    if (!p || !p.avisoTelefono || p.cancelado) return false;
+    if (esSesionMensajero()) return true;
+    return idTiendaPedido(p) === tid;
+  });
   if (!pendientes.length) {
     host.style.display = 'none';
     host.innerHTML = '';
@@ -4211,8 +4315,8 @@ function renderPanelLinksMapsPendientes() {
   if (!panel || !host) return;
 
   const UMBRAL_COORDS_MUY_PEGADAS_M = 30;
-  const idsPegadas = idsPedidosConCoordsMuyPegadas(pedidosDeTiendaActiva(), UMBRAL_COORDS_MUY_PEGADAS_M);
-  const pendientes = pedidosDeTiendaActiva().filter((p) => pedidoNecesitaCorregirLinkMaps(p, { idsPegadas }));
+  const idsPegadas = idsPedidosConCoordsMuyPegadas(pedidosVistaOperacion(), UMBRAL_COORDS_MUY_PEGADAS_M);
+  const pendientes = pedidosVistaOperacion().filter((p) => pedidoNecesitaCorregirLinkMaps(p, { idsPegadas }));
   if (!pendientes.length) {
     panel.style.display = 'none';
     host.innerHTML = '';
@@ -4297,8 +4401,9 @@ function renderPedidos() {
   const enCurso = [];
   const entregados = [];
   const cancelados = [];
+  const visibles = new Set(pedidosVistaOperacion());
   pedidos.forEach((pedido, index) => {
-    if (idTiendaPedido(pedido) !== String(tiendaActivaId || TIENDA_DEFAULT_ID)) return;
+    if (!visibles.has(pedido)) return;
     if (pedido.cancelado) cancelados.push({ pedido, index });
     else if (pedido.entregado) entregados.push({ pedido, index });
     else if (pedido.enCurso) enCurso.push({ pedido, index });
@@ -4319,11 +4424,11 @@ function renderPedidos() {
     vistaPedidosActual = 'pendientes';
   }
 
-  if (pedidosDeTiendaActiva().length === 0) {
+  if (pedidosVistaOperacion().length === 0) {
     vistaPedidosActual = 'pendientes';
     vistaPedidosSeleccionadaManual = false;
     const subVacio = esSesionMensajero()
-      ? 'Aún no tienes pedidos asignados en esta tienda. Cuando un administrador te asigne entregas, aparecerán aquí y podrás ordenar la ruta en el mapa.'
+      ? 'Aún no tienes pedidos asignados. Cuando un administrador te asigne entregas, aparecerán aquí separadas por tienda y podrás ordenar la ruta en el mapa.'
       : 'Pega un pedido desde WhatsApp en el cuadro de arriba.';
     lista.innerHTML = `<div class="empty-state" id="emptyState"><p>No hay pedidos aún</p><p class="text-sm">${escapeHtmlAttr(subVacio)}</p></div>`;
     actualizarPestañasListaPedidos([], [], [], []);
@@ -4344,19 +4449,19 @@ function renderPedidos() {
   lista.innerHTML = "";
 
   if (vistaPedidosActual === 'enCurso') {
-    lista.appendChild(crearSeccionPedidos('seccion-en-curso', enCurso, 'No hay pedidos en ruta'));
+    anexarSeccionesPedidos(lista, 'seccion-en-curso', enCurso, 'No hay pedidos en ruta');
   } else if (vistaPedidosActual === 'entregados') {
-    lista.appendChild(crearSeccionPedidos('seccion-entregados', entregados, 'No hay pedidos entregados'));
+    anexarSeccionesPedidos(lista, 'seccion-entregados', entregados, 'No hay pedidos entregados');
   } else if (vistaPedidosActual === 'cancelados') {
-    lista.appendChild(crearSeccionPedidos('seccion-cancelados', cancelados, 'No hay pedidos cancelados'));
+    anexarSeccionesPedidos(lista, 'seccion-cancelados', cancelados, 'No hay pedidos cancelados');
   } else {
-    lista.appendChild(crearSeccionPedidos('seccion-pendientes', pendientes, 'No hay pedidos pendientes'));
+    anexarSeccionesPedidos(lista, 'seccion-pendientes', pendientes, 'No hay pedidos pendientes');
   }
 
   renderTotalesAdminPorMensajero();
 
   const elResumen = document.getElementById('totalesResumen');
-  const totales = calcularTotalesEntregaPedidos(pedidosDeTiendaActiva());
+  const totales = calcularTotalesEntregaPedidos(pedidosVistaOperacion());
   if (elResumen) {
     const elTotalDelDia = document.getElementById('totalDelDia');
     const elRecogidoDia = document.getElementById('totalRecogidoDia');
@@ -4434,7 +4539,7 @@ function renderPedidos() {
 
 function cambiarVistaPedidos(vista) {
   if (!['pendientes', 'enCurso', 'entregados', 'cancelados'].includes(vista)) return;
-  const vistaPed = pedidosDeTiendaActiva();
+  const vistaPed = pedidosVistaOperacion();
   let n = 0;
   if (vista === 'pendientes') {
     n = vistaPed.filter((p) => !p.cancelado && !p.entregado && !p.enCurso).length;
@@ -4641,6 +4746,21 @@ function aplicarVisibilidadPorRol() {
   if (btnMediosPagoMenu) btnMediosPagoMenu.style.display = esSesionMensajero() ? '' : 'none';
 }
 
+function anexarSeccionesPedidos(lista, claseExtra, items, textoVacio) {
+  if (!esSesionMensajero() || !items.length) {
+    lista.appendChild(crearSeccionPedidos(claseExtra, items, textoVacio));
+    return;
+  }
+  for (const grupo of agruparItemsPedidoPorTienda(items)) {
+    const seccion = crearSeccionPedidos(claseExtra, grupo.items, textoVacio);
+    const header = document.createElement('div');
+    header.className = 'pedidos-seccion-header pedidos-seccion-tienda';
+    header.textContent = grupo.nombre;
+    seccion.insertBefore(header, seccion.firstChild);
+    lista.appendChild(seccion);
+  }
+}
+
 function crearSeccionPedidos(claseExtra, items, textoVacio) {
   const seccion = document.createElement('div');
   seccion.className = `pedidos-seccion ${claseExtra}`;
@@ -4813,17 +4933,18 @@ function renderListaOrdenEntrega() {
   const listaOrden = document.getElementById('listaOrdenEntrega');
   if (!listaOrden) return;
 
-  const pedidosActivos = pedidosDeTiendaActiva().filter(p => !p.entregado && !p.cancelado);
+  const pedidosActivos = pedidosVistaOperacion().filter(p => !p.entregado && !p.cancelado);
   if (pedidosActivos.length === 0) {
     listaOrden.innerHTML = '<div class="orden-vacio">No hay pedidos activos</div>';
     return;
   }
 
   listaOrden.innerHTML = '';
-  pedidosActivos.forEach((pedido) => {
+  const pintarItemOrden = (pedido) => {
     const item = document.createElement('div');
     item.className = 'orden-item';
-    item.dataset.id = String(pedido.id);
+    item.dataset.id = String(esSesionMensajero() ? idAlmacenPedido(pedido) : pedido.id);
+    item.dataset.tiendaId = idTiendaPedido(pedido);
     item.draggable = false;
 
     const texto = document.createElement('span');
@@ -4843,7 +4964,7 @@ function renderListaOrdenEntrega() {
       b.addEventListener('click', (ev) => {
         ev.stopPropagation();
         ev.preventDefault();
-        moverPedidoUnPasoEnOrdenActiva(pedido.id, delta);
+        moverPedidoUnPasoEnOrdenActiva(esSesionMensajero() ? idAlmacenPedido(pedido) : pedido.id, delta);
       });
       return b;
     };
@@ -4851,7 +4972,7 @@ function renderListaOrdenEntrega() {
     acciones.appendChild(mkBtn(1, '▼', 'Bajar en la ruta'));
 
     if (pedido.enCurso && !pedido.entregado && !pedido.cancelado) {
-      const idxGlobal = indicePedidoVista(pedido.id);
+      const idxGlobal = indicePedidoVista(esSesionMensajero() ? idAlmacenPedido(pedido) : pedido.id);
       if (idxGlobal >= 0) {
         const bPend = document.createElement('button');
         bPend.type = 'button';
@@ -4880,19 +5001,39 @@ function renderListaOrdenEntrega() {
 
     item.appendChild(texto);
     item.appendChild(acciones);
+    return item;
+  };
 
-    listaOrden.appendChild(item);
-  });
+  if (esSesionMensajero()) {
+    for (const grupo of agruparItemsPedidoPorTienda(pedidosActivos)) {
+      const titulo = document.createElement('div');
+      titulo.className = 'orden-tienda-titulo';
+      titulo.textContent = grupo.nombre;
+      listaOrden.appendChild(titulo);
+      grupo.items.forEach((pedido) => listaOrden.appendChild(pintarItemOrden(pedido)));
+    }
+  } else {
+    pedidosActivos.forEach((pedido) => listaOrden.appendChild(pintarItemOrden(pedido)));
+  }
 }
 
 /** Mueve un pedido activo una posición arriba/abajo en la lista de ruta (mismo criterio que el panel lateral). */
 function moverPedidoUnPasoEnOrdenActiva(pedidoId, delta) {
-  const activos = pedidosDeTiendaActiva().filter((p) => !p.entregado && !p.cancelado);
-  const i = activos.findIndex((p) => Number(p.id) === Number(pedidoId));
+  const base = pedidosVistaOperacion().filter((p) => !p.entregado && !p.cancelado);
+  const actual = base.find((p) =>
+    esSesionMensajero() ? idAlmacenPedido(p) === Number(pedidoId) : Number(p.id) === Number(pedidoId)
+  );
+  if (!actual) return;
+  const activos = esSesionMensajero()
+    ? base.filter((p) => idTiendaPedido(p) === idTiendaPedido(actual))
+    : base;
+  const i = activos.findIndex((p) =>
+    esSesionMensajero() ? idAlmacenPedido(p) === Number(pedidoId) : Number(p.id) === Number(pedidoId)
+  );
   if (i < 0) return;
   const j = i + delta;
   if (j < 0 || j >= activos.length) return;
-  const targetId = activos[j].id;
+  const targetId = esSesionMensajero() ? idAlmacenPedido(activos[j]) : activos[j].id;
   void (async () => {
     if (!(await advertirSiAdminReordenaAsignados([pedidoId, targetId]))) return;
     if (moverPedidoPorId(pedidoId, targetId)) {
@@ -4946,6 +5087,7 @@ async function notificarMensajerosOrdenActualizado() {
 }
 
 function moverPedidoPorId(draggedId, targetId) {
+  if (!pedidosMismaTiendaParaRuta(draggedId, targetId)) return false;
   const draggedIndex = indicePedidoVista(draggedId);
   const targetIndex = indicePedidoVista(targetId);
   if (draggedIndex < 0 || targetIndex < 0 || draggedIndex === targetIndex) return false;
@@ -4994,8 +5136,16 @@ async function advertirSiAdminReordenaAsignados(idsPedidos) {
 }
 
 /** Inserta el pedido inmediatamente antes de `beforeId` (tras quitar el arrastrado del array). */
+function pedidosMismaTiendaParaRuta(idA, idB) {
+  if (!esSesionMensajero()) return true;
+  const a = pedidos[indicePedidoVista(idA)];
+  const b = pedidos[indicePedidoVista(idB)];
+  return !!(a && b && idTiendaPedido(a) === idTiendaPedido(b));
+}
+
 function moverPedidoAntesDeId(draggedId, beforeId) {
   if (Number(draggedId) === Number(beforeId)) return false;
+  if (!pedidosMismaTiendaParaRuta(draggedId, beforeId)) return false;
   const draggedIndex = indicePedidoVista(draggedId);
   if (draggedIndex < 0) return false;
   const [removed] = pedidos.splice(draggedIndex, 1);
@@ -5011,6 +5161,7 @@ function moverPedidoAntesDeId(draggedId, beforeId) {
 /** Inserta el pedido inmediatamente después de `afterId` (tras quitar el arrastrado del array). */
 function moverPedidoDespuesDeId(draggedId, afterId) {
   if (Number(draggedId) === Number(afterId)) return false;
+  if (!pedidosMismaTiendaParaRuta(draggedId, afterId)) return false;
   const draggedIndex = indicePedidoVista(draggedId);
   if (draggedIndex < 0) return false;
   const [removed] = pedidos.splice(draggedIndex, 1);
@@ -5450,8 +5601,10 @@ function marcarEntregado(index) {
 
 function pedidosEnRutaDeTienda(pedidoActual) {
   const claveActual = pedidoActual ? clavePedido(pedidoActual) : '';
-  return pedidosDeTiendaActiva().filter((p) => {
-    if (!p || !p.enCurso || p.entregado || p.cancelado) return false;
+  const tid = pedidoActual ? idTiendaPedido(pedidoActual) : String(tiendaActivaId || TIENDA_DEFAULT_ID);
+  return pedidos.filter((p) => {
+    if (!p || idTiendaPedido(p) !== tid) return false;
+    if (!p.enCurso || p.entregado || p.cancelado) return false;
     if (claveActual && clavePedido(p) === claveActual) return false;
     return true;
   });
@@ -6883,7 +7036,7 @@ function ofrecerNotificarClientePorteriaSiPendiente() {
   if (flujoPostCierrePedido && flujoPostCierrePedido.fase === 'preguntar_cliente') {
     return ofrecerNotificarClienteTrasCierrePedido();
   }
-  const pendiente = pedidosDeTiendaActiva().find((p) => pedidoPendienteNotificarClientePorteria(p));
+  const pendiente = pedidosVistaOperacion().find((p) => pedidoPendienteNotificarClientePorteria(p));
   if (!pendiente) return false;
   const id = Number(pendiente.id);
   if (porteriaClienteModalOfrecido.has(id)) return false;
@@ -7008,7 +7161,7 @@ function ofrecerNotificarClienteNoEntregadoSiPendiente() {
   if (flujoPostCierrePedido && flujoPostCierrePedido.fase === 'preguntar_cliente') {
     return ofrecerNotificarClienteTrasCierrePedido();
   }
-  const pendiente = pedidosDeTiendaActiva().find((p) => pedidoPendienteNotificarClienteNoEntregado(p));
+  const pendiente = pedidosVistaOperacion().find((p) => pedidoPendienteNotificarClienteNoEntregado(p));
   if (!pendiente) return false;
   const id = Number(pendiente.id);
   if (noEntregadoClienteModalOfrecido.has(id)) return false;
@@ -7624,7 +7777,10 @@ function getUbicacionPedido(index, pedidoId) {
     lat = pedido.coords.lat;
     lng = pedido.coords.lng;
   }
-  const marcadorPedido = marcadores.find(m => Number(m.pedidoId) === Number(pedidoId));
+  const claveMarcador = esSesionMensajero() ? idAlmacenPedido(pedido) : Number(pedidoId);
+  const marcadorPedido = marcadores.find(
+    (m) => Number(m.storageId || m.pedidoId) === Number(claveMarcador) || Number(m.pedidoId) === Number(pedidoId)
+  );
   if ((lat == null || lng == null) && marcadorPedido && marcadorPedido.latReal != null) {
     lat = marcadorPedido.latReal;
     lng = marcadorPedido.lngReal;
@@ -7644,12 +7800,28 @@ function getUbicacionPedido(index, pedidoId) {
 }
 
 function obtenerPedidoPorId(pedidoId, indexSugerido, tiendaId) {
-  const tid = String(tiendaId || tiendaActivaId || TIENDA_DEFAULT_ID);
+  const tidExplicita = tiendaId != null && String(tiendaId).trim() !== '';
+  const tid = tidExplicita
+    ? String(tiendaId)
+    : esSesionMensajero()
+      ? ''
+      : String(tiendaActivaId || TIENDA_DEFAULT_ID);
   const ixSug = Number(indexSugerido);
-  if (Number.isInteger(ixSug) && ixSug >= 0 && pedidoCoincideAccion(pedidos[ixSug], pedidoId, tid)) {
-    return { pedido: pedidos[ixSug], indexActual: ixSug };
+  if (Number.isInteger(ixSug) && ixSug >= 0) {
+    const sugerido = pedidos[ixSug];
+    const n = Number(pedidoId);
+    const mismoPedido =
+      sugerido && (Number(sugerido.id) === n || idAlmacenPedido(sugerido) === n);
+    if (mismoPedido && (!tid || idTiendaPedido(sugerido) === tid)) {
+      return { pedido: sugerido, indexActual: ixSug };
+    }
   }
-  const indexActual = indicePedidoEnTienda(pedidoId, tid);
+  if (!tid && esSesionMensajero()) {
+    const indexActual = indicePedidoVista(pedidoId);
+    if (indexActual >= 0) return { pedido: pedidos[indexActual], indexActual };
+    return { pedido: null, indexActual: -1 };
+  }
+  const indexActual = indicePedidoEnTienda(pedidoId, tid || tiendaActivaId);
   if (indexActual >= 0) return { pedido: pedidos[indexActual], indexActual };
   return { pedido: null, indexActual: -1 };
 }
@@ -8033,7 +8205,7 @@ function cerrarModalFinalizacionEntrega() {
 }
 
 function obtenerSiguientePedidoActivo(excluirPedidoId) {
-  return pedidosDeTiendaActiva().find((p) =>
+  return pedidosVistaOperacion().find((p) =>
     p &&
     !p.cancelado &&
     !p.entregado &&
@@ -8526,7 +8698,10 @@ async function notificarEnCamino(index, pedidoId, opciones = {}) {
   const indexFinal = indexActual >= 0 ? indexActual : index;
   const pedidoFinal = pedido || pedidos[indexFinal];
   if (!pedidoFinal) return;
-  if (idTiendaPedido(pedidoFinal) !== String(tiendaActivaId || TIENDA_DEFAULT_ID)) {
+  if (
+    !esSesionMensajero() &&
+    idTiendaPedido(pedidoFinal) !== String(tiendaActivaId || TIENDA_DEFAULT_ID)
+  ) {
     mostrarToast('Este pedido no pertenece a la tienda activa.', 'warning');
     return;
   }
@@ -8590,14 +8765,14 @@ function htmlPopupPedidoMapa(pedidoId, productos) {
   const lista = htmlProductosArrayMultilinea(productos);
   return (
     '<div style="padding:5px;min-width:200px;">' +
-    `<h3 style="margin:0 0 10px 0;color:#4CAF50;font-size:16px;">Pedido #${pedidoId}</h3>` +
+    `<h3 style="margin:0 0 10px 0;color:#4CAF50;font-size:16px;">Pedido #${(pedidoDeMarcador(pedidoId) || {}).id || pedidoId}</h3>` +
     `<p style="margin:5px 0;"><strong>Productos:</strong><br>${lista}</p>` +
     '</div>'
   );
 }
 
 function generarMensajeUbicacionesMuyCercanas() {
-  const activos = pedidosDeTiendaActiva().filter(
+  const activos = pedidosVistaOperacion().filter(
     (p) => !p.cancelado && p.coords && Number.isFinite(p.coords.lat) && Number.isFinite(p.coords.lng)
   );
   const pares = [];
@@ -8727,14 +8902,14 @@ function actualizarMarcadoresAhora(opciones) {
 
   let completados = 0;
   let huboSincCoordsDesdeUrl = false;
-  const conUbicacion = pedidosDeTiendaActiva().filter(
+  const conUbicacion = pedidosVistaOperacion().filter(
     (p) => !p.cancelado && (String(p.mapUrl || '').trim() || (p.coords && p.coords.lat != null))
   );
   const total = conUbicacion.length;
   if (total === 0) return;
 
   conUbicacion.forEach((pedido) => {
-    const id = pedido.id;
+    const id = esSesionMensajero() ? idAlmacenPedido(pedido) : pedido.id;
     const url = pedido.mapUrl;
     const dir = pedido.direccion;
     const prods = pedido.productos;
@@ -8820,9 +8995,17 @@ function actualizarMarcadoresAhora(opciones) {
   });
 }
 
-function obtenerEstadoVisualPedido(pedidoId) {
+function pedidoDeMarcador(pedidoId) {
   const idNum = Number(pedidoId);
-  const pedido = pedidoVistaPorId(idNum);
+  if (esSesionMensajero()) {
+    const porAlmacen = pedidos.find((p) => idAlmacenPedido(p) === idNum);
+    if (porAlmacen) return porAlmacen;
+  }
+  return pedidoVistaPorId(idNum);
+}
+
+function obtenerEstadoVisualPedido(pedidoId) {
+  const pedido = pedidoDeMarcador(pedidoId);
   if (!pedido) return 'pendiente';
   if (pedido.entregado) return 'entregado';
   if (pedido.enCurso) return 'enCurso';
@@ -8861,12 +9044,21 @@ function geocodificarDireccion(direccion, pedidoId, productos, callback) {
         const marker = L.marker([lat, lng], { icon: crearIconoMarcador(Number(pedidoId), estadoVisual) }).addTo(mapa);
         marker.bindPopup(
           '<div style="padding:5px;min-width:200px;">' +
-            `<h3 style="margin:0 0 10px 0;color:#4CAF50;font-size:16px;">Pedido #${pedidoId}</h3>` +
+            `<h3 style="margin:0 0 10px 0;color:#4CAF50;font-size:16px;">Pedido #${(pedidoDeMarcador(pedidoId) || {}).id || pedidoId}</h3>` +
             `<p style="margin:5px 0;"><strong>Dirección:</strong> ${direccion}</p>` +
             `<p style="margin:5px 0;"><strong>Productos:</strong><br>${htmlProductosArrayMultilinea(productos)}</p>` +
             '</div>'
         );
-        if (pedidoId !== 'TEMP') marcadores.push({ pedidoId, marker, latReal: lat, lngReal: lng });
+        if (pedidoId !== 'TEMP') {
+          const pedidoMarcador = pedidoDeMarcador(pedidoId);
+          marcadores.push({
+            pedidoId,
+            storageId: pedidoMarcador ? idAlmacenPedido(pedidoMarcador) : Number(pedidoId),
+            marker,
+            latReal: lat,
+            lngReal: lng,
+          });
+        }
         if (callback) callback({ lat, lng });
         return;
       }
@@ -8918,7 +9110,7 @@ function dibujarRutaEntreMarcadores() {
   };
 
   const coordenadas = [];
-  for (const p of pedidosDeTiendaActiva()) {
+  for (const p of pedidosVistaOperacion()) {
     if (p.cancelado) continue;
     let lat = null;
     let lng = null;
@@ -9078,7 +9270,14 @@ function procesarURLMapaPedido(url, pedidoId, productos, callback) {
     const estadoVisual = obtenerEstadoVisualPedido(Number(pedidoId));
     const marker = L.marker([lat, lng], { icon: crearIconoMarcador(Number(pedidoId), estadoVisual) }).addTo(mapa);
     marker.bindPopup(htmlPopupPedidoMapa(pedidoId, productos));
-    marcadores.push({ pedidoId, marker, latReal: lat, lngReal: lng });
+    const pedidoMarcador = pedidoDeMarcador(pedidoId);
+    marcadores.push({
+      pedidoId,
+      storageId: pedidoMarcador ? idAlmacenPedido(pedidoMarcador) : Number(pedidoId),
+      marker,
+      latReal: lat,
+      lngReal: lng,
+    });
     if (callback) callback({ lat, lng });
   } catch (error) {
     mostrarToast(`Error al agregar marcador para el pedido #${pedidoId}: ${error.message}`, 'error', 8000);
@@ -11184,7 +11383,7 @@ async function sincronizarHistorialDiaPedido(pedido) {
 
 /** True si aún hay pedidos por entregar (pendientes o en ruta). */
 function quedanPedidosActivosPorEntregar() {
-  return pedidosDeTiendaActiva().some((p) => p && !p.entregado && !p.cancelado);
+  return pedidosVistaOperacion().some((p) => p && !p.entregado && !p.cancelado);
 }
 
 /**

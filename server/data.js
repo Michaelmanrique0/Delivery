@@ -68,8 +68,13 @@ function mapUserRow(row) {
 async function getMeta(key) {
   const { data, error } = await supabase.from(T.meta).select('value').eq('key', key).maybeSingle();
   if (error) throw error;
-  if (!data) return null;
-  return data.value != null ? String(data.value) : null;
+  if (!data || data.value == null) return null;
+  if (typeof data.value === 'string') return data.value;
+  try {
+    return JSON.stringify(data.value);
+  } catch (_e) {
+    return String(data.value);
+  }
 }
 
 async function setMeta(key, value) {

@@ -96,6 +96,10 @@ const app = express();
 app.set('trust proxy', 1);
 app.use(cors());
 app.use(express.json({ limit: '15mb' }));
+app.use('/api', (_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  next();
+});
 
 function signToken(userRow) {
   return jwt.sign(
@@ -1223,6 +1227,21 @@ async function mapaTiendaActivaUsuarios() {
   return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
 }
 
+function leerTiendaActivaGuardada(mapa, uid) {
+  const raw = mapa ? mapa[String(uid)] : null;
+  if (raw && typeof raw === 'object') {
+    return {
+      id: String(raw.id || '').trim(),
+      at: Number(raw.at) || 0,
+    };
+  }
+  return { id: String(raw || '').trim(), at: 0 };
+}
+
+function escribirTiendaActivaGuardada(mapa, uid, id) {
+  mapa[String(uid)] = { id: String(id), at: Date.now() };
+}
+
 app.get(
   '/api/tiendas',
   asyncHandler(authMiddleware),
@@ -1230,7 +1249,8 @@ app.get(
     const catalogo = await asegurarCatalogoTiendas();
     const mapa = await mapaTiendaActivaUsuarios();
     const uid = String(req.user.id);
-    let activaId = String(mapa[uid] || catalogo.defaultId || catalogo.tiendas[0].id);
+    const guardada = leerTiendaActivaGuardada(mapa, uid);
+    let activaId = String(guardada.id || catalogo.defaultId || catalogo.tiendas[0].id);
     if (!catalogo.tiendas.some((t) => t.id === activaId)) {
       activaId = catalogo.defaultId || catalogo.tiendas[0].id;
     }
@@ -1238,6 +1258,7 @@ app.get(
       tiendas: catalogo.tiendas,
       defaultId: catalogo.defaultId,
       tiendaActivaId: activaId,
+      tiendaActivaAt: guardada.id === activaId ? guardada.at : 0,
     });
   })
 );
@@ -1265,7 +1286,7 @@ app.post(
     catalogo.tiendas.push({ id, nombre, telefonoConfirmacion, avisoPorNombre: false });
     await setMeta(TIENDAS_META_KEY, JSON.stringify(catalogo));
     const mapa = await mapaTiendaActivaUsuarios();
-    mapa[String(req.user.id)] = id;
+    escribirTiendaActivaGuardada(mapa, req.user.id, id);
     await setMeta(TIENDA_ACTIVA_META_KEY, JSON.stringify(mapa));
     const tienda = serializarTiendaCatalogo({ id, nombre, telefonoConfirmacion, avisoPorNombre: false });
     res.status(201).json({
@@ -1273,6 +1294,7 @@ app.post(
       tienda,
       tiendas: catalogo.tiendas,
       tiendaActivaId: id,
+      tiendaActivaAt: leerTiendaActivaGuardada(mapa, req.user.id).at,
     });
   })
 );
@@ -1288,9 +1310,14 @@ app.put(
       return;
     }
     const mapa = await mapaTiendaActivaUsuarios();
-    mapa[String(req.user.id)] = id;
+    escribirTiendaActivaGuardada(mapa, req.user.id, id);
     await setMeta(TIENDA_ACTIVA_META_KEY, JSON.stringify(mapa));
-    res.json({ ok: true, tiendaActivaId: id, tiendas: catalogo.tiendas });
+    res.json({
+      ok: true,
+      tiendaActivaId: id,
+      tiendaActivaAt: leerTiendaActivaGuardada(mapa, req.user.id).at,
+      tiendas: catalogo.tiendas,
+    });
   })
 );
 
@@ -1361,19 +1388,21 @@ app.delete(
     const fallback = catalogo.defaultId || catalogo.tiendas[0].id;
     let mapaCambio = false;
     for (const uid of Object.keys(mapa)) {
-      if (String(mapa[uid]) === id) {
-        mapa[uid] = fallback;
+      if (leerTiendaActivaGuardada(mapa, uid).id === id) {
+        escribirTiendaActivaGuardada(mapa, uid, fallback);
         mapaCambio = true;
       }
     }
     if (mapaCambio) await setMeta(TIENDA_ACTIVA_META_KEY, JSON.stringify(mapa));
     const uid = String(req.user.id);
-    let activaId = String(mapa[uid] || fallback);
+    const guardada = leerTiendaActivaGuardada(mapa, uid);
+    let activaId = String(guardada.id || fallback);
     if (!catalogo.tiendas.some((t) => String(t.id) === activaId)) activaId = fallback;
     res.json({
       ok: true,
       tiendas: catalogo.tiendas,
       tiendaActivaId: activaId,
+      tiendaActivaAt: guardada.id === activaId ? guardada.at : 0,
     });
   })
 );

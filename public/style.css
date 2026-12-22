@@ -487,6 +487,28 @@ button.fab-app-btn[data-lucide] {
   border-bottom: 1px solid #e5e5e5;
 }
 
+.pedidos-seccion-tienda {
+  margin: 12px 0 4px;
+  border-radius: 12px;
+  background: #eef2ff;
+  color: #3730a3;
+  border-bottom: none;
+}
+
+.orden-tienda-titulo {
+  margin: 10px 0 6px;
+  padding: 6px 8px;
+  font-weight: 700;
+  font-size: 13px;
+  color: #3730a3;
+}
+
+html.dark .pedidos-seccion-tienda,
+html.dark .orden-tienda-titulo {
+  background: #1e1b4b;
+  color: #c7d2fe;
+}
+
 .pedidos-seccion-lista {
   padding: 0 12px 8px;
 }
