@@ -1293,7 +1293,7 @@ function configurarRefrescoPedidosMensajero() {
     if (document.visibilityState === 'hidden') return;
     if (hayAlgunModalAbierto()) return;
     if (syncPedidosEnCurso) return;
-    if (hayPedidosSyncPendiente()) return;
+    if (esSesionAdmin() && hayPedidosSyncPendiente()) return;
     const antes = firmaPedidosParaRefresco();
     refrescarPedidosDesdeApi()
       .then(() => {
@@ -1396,17 +1396,26 @@ async function syncPedidosAlServidor() {
       } catch (e) {
         if (e && e.code === 'STALE_ORDERS') {
           try {
-            const genAlLeer = pedidosGeneracion;
-  const data = await apiJson('/api/orders', { method: 'GET' });
-            if (genAlLeer !== pedidosGeneracion) return;
-            aplicarPedidosDesdeServidor(data.orders);
-            const srvRev = Number(e.lastRevision || data.clientRevision || 0) || 0;
+            const srvRev = Number(e.lastRevision || 0) || 0;
             if (srvRev > 0) {
-              pedidosLocalRev = srvRev;
+              pedidosLocalRev = Math.max(pedidosLocalRev || cargarPedidosLocalRev(), srvRev);
               try {
-                localStorage.setItem(getPedidosRevKey(), String(srvRev));
+                localStorage.setItem(getPedidosRevKey(), String(pedidosLocalRev));
               } catch (_e) {}
             }
+            // Si esta sesión borró o cargó pedidos, esa lista manda: se reintenta el guardado.
+            // No se reemplaza por lo que el celular tenía guardado.
+            if (esSesionAdmin() && edicionPedidosEnEstaSesion && reintentosStalePedidos < 5) {
+              reintentosStalePedidos += 1;
+              marcarEdicionLocalPedidos();
+              marcarPedidosSyncPendiente(true);
+              syncPedidosRepetir = true;
+              continue;
+            }
+            const genAlLeer = pedidosGeneracion;
+            const data = await apiJson('/api/orders', { method: 'GET' });
+            if (genAlLeer !== pedidosGeneracion) return;
+            aplicarPedidosDesdeServidor(data.orders);
             marcarPedidosSyncPendiente(false);
             renderPedidos();
             actualizarMarcadores();
@@ -1640,13 +1649,16 @@ async function refrescarPedidosDesdeApi() {
   const delServidor = deduplicarPedidosPorId(
     (Array.isArray(data.orders) ? data.orders : []).map(normalizarPedidoEnMemoria)
   );
-  const serverAt = Number(data.updatedAt) || 0;
+  const serverAt = Math.max(Number(data.catalogUpdatedAt) || 0, Number(data.updatedAt) || 0);
   const localAt = leerEdicionLocalPedidos();
   const serverRutaRev = Math.max(0, Math.floor(Number(data.routeRevision || 0) || 0));
   const localRutaRev = rutaLocalRev || cargarRutaLocalRev();
+  const catalogoServidorMasNuevo = serverAt > 0 && serverAt >= localAt;
   const localMasNuevo = serverAt > 0 && localAt > serverAt;
-  const conservarLocal = localMasNuevo;
-  const aplicarOrdenServidor = !hayRutaOrdenPendiente() && serverRutaRev > leerRutaVistaRev();
+  // La lista asignada del servidor manda: si en el PC se borró o se cargó, el celular no revive la copia vieja.
+  const conservarLocal = localMasNuevo && !catalogoServidorMasNuevo;
+  const aplicarOrdenServidor =
+    catalogoServidorMasNuevo || (!hayRutaOrdenPendiente() && serverRutaRev > leerRutaVistaRev());
   fijarPedidosEnMemoria(
     fusionarPedidosMensajeroConservandoOrden(delServidor, conservarLocal, aplicarOrdenServidor)
   );
@@ -1656,10 +1668,23 @@ async function refrescarPedidosDesdeApi() {
   }
   if (hayRutaOrdenPendiente() || (conservarLocal && (localMasNuevo || hayPedidosSyncPendiente()))) {
     await syncPedidosAlServidor();
+    const dataTrasSync = await apiJson('/api/orders', { method: 'GET' });
+    if (genAlIniciar !== pedidosGeneracion) return;
+    const delServidorTrasSync = deduplicarPedidosPorId(
+      (Array.isArray(dataTrasSync.orders) ? dataTrasSync.orders : []).map(normalizarPedidoEnMemoria)
+    );
+    const rutaTrasSync = Math.max(0, Math.floor(Number(dataTrasSync.routeRevision || 0) || 0));
+    const ordenTrasSync = !hayRutaOrdenPendiente() && rutaTrasSync > leerRutaVistaRev();
+    fijarPedidosEnMemoria(
+      fusionarPedidosMensajeroConservandoOrden(delServidorTrasSync, false, ordenTrasSync || catalogoServidorMasNuevo)
+    );
+    if (ordenTrasSync || catalogoServidorMasNuevo) guardarRutaVistaRev(rutaTrasSync);
+    marcarPedidosSyncPendiente(false);
+    avisarCambioOrdenSiHaceFalta(dataTrasSync);
     return;
   }
   guardarRutaLocalRev(Math.max(localRutaRev, serverRutaRev));
-  if (!localMasNuevo) marcarPedidosSyncPendiente(false);
+  if (!localMasNuevo || catalogoServidorMasNuevo) marcarPedidosSyncPendiente(false);
   avisarCambioOrdenSiHaceFalta(data);
 }
 
@@ -5930,6 +5955,8 @@ async function eliminarTodos() {
     mostrarSecundario: false,
     onConfirmar: () => {
       const tid = String(tiendaActivaId || TIENDA_DEFAULT_ID);
+      const aBorrar = pedidos.filter((p) => idTiendaPedido(p) === tid);
+      for (const p of aBorrar) recordarPedidoEliminado(p);
       pedidos = pedidos.filter((p) => idTiendaPedido(p) !== tid);
       vistaPedidosActual = 'pendientes';
       vistaPedidosSeleccionadaManual = false;
