@@ -287,9 +287,9 @@ function etiquetaPedidoParaTienda(pedido) {
 }
 
 function digitosTelefonoConfirmacionTienda(tiendaId) {
-  const t = tiendaPorId(tiendaId);
-  const n = String((t && t.telefonoConfirmacion) || '').replace(/\D/g, '');
-  return n || String(TELEFONO_SOPORTE || '').replace(/\D/g, '');
+  const tid = String(tiendaId || '').trim();
+  const t = tid ? catalogoTiendas.find((x) => String(x.id) === tid) || null : null;
+  return String((t && t.telefonoConfirmacion) || '').replace(/\D/g, '');
 }
 
 function cargarTelefonoConfirmacionTiendaEnUI() {
@@ -435,6 +435,10 @@ function actualizarTextoCabeceraUsuario() {
   const el = document.getElementById('appHeaderUsuario');
   if (!el || !sesionUsuario) return;
   const rol = sesionUsuario.role === 'admin' ? 'Administrador' : 'Mensajero';
+  if (esSesionMensajero()) {
+    el.textContent = `${sesionUsuario.username} · ${rol}`;
+    return;
+  }
   el.textContent = `${sesionUsuario.username} · ${rol} · ${nombreTiendaActiva()}`;
 }
 
@@ -656,6 +660,7 @@ function pintarListaTiendasCambio() {
 
 function abrirModalCambiarTienda() {
   cerrarMenuUsuario();
+  if (!esSesionAdmin()) return;
   const modal = document.getElementById('modalCambiarTienda');
   if (!modal) return;
   const adminWrap = document.getElementById('bloqueNuevaTiendaAdmin');
@@ -3024,7 +3029,8 @@ function notificarVendedorTelefonoInvalido(pedidoId) {
     return;
   }
   const mensaje = construirMensajeNotificarVendedorTelefono(pedido);
-  const wa = obtenerSoporteWhatsApp(pedido);
+  const wa = avisarSiFaltaTelefonoTienda(pedido);
+  if (!wa) return;
   void copiarTextoAlPortapapeles(mensaje, 'Mensaje copiado. Pégalo en el chat del vendedor.').then((copiado) => {
     if (copiado) abrirWhatsAppChat(wa);
   });
@@ -4851,6 +4857,8 @@ function aplicarVisibilidadPorRol() {
   if (btnMenuHistorial) btnMenuHistorial.style.display = esSesionAdmin() || esSesionMensajero() ? '' : 'none';
   const btnMediosPagoMenu = document.getElementById('btnMediosPagoMenu');
   if (btnMediosPagoMenu) btnMediosPagoMenu.style.display = esSesionMensajero() ? '' : 'none';
+  const btnCambiarTienda = document.getElementById('btnMenuCambiarTienda');
+  if (btnCambiarTienda) btnCambiarTienda.style.display = esSesionAdmin() ? '' : 'none';
 }
 
 function anexarSeccionesPedidos(lista, claseExtra, items, textoVacio) {
@@ -4970,9 +4978,9 @@ function crearTarjetaPedido(pedido, index) {
       <details class="pedido-dropdown">
         <summary class="btn-support">${uiIcon('headset')} Soporte</summary>
         <div class="pedido-dropdown-content">
-          <button class="btn-support" onclick="soporteLlamarWhatsApp()">${uiIcon('message-circle')} Llamar por WhatsApp</button>
+          <button class="btn-support" onclick="soporteLlamarWhatsApp(${index})">${uiIcon('message-circle')} Llamar por WhatsApp</button>
           <button class="btn-support" onclick="mostrarOpcionesMensajeSoporte(${index})">${uiIcon('message-square')} Mensaje por WhatsApp</button>
-          <button class="btn-info" onclick="soporteLlamadaNormal()">${uiIcon('phone')} Llamada normal</button>
+          <button class="btn-info" onclick="soporteLlamadaNormal(${index})">${uiIcon('phone')} Llamada normal</button>
         </div>
       </details>` : ''}
     </div>`
@@ -5688,7 +5696,7 @@ function cancelarPedidoAvisandoSoloTienda(pedido) {
   const wa = obtenerSoporteWhatsApp(pedido);
   const mensaje = mensajeCancelacionParaTienda(pedido);
   if (!wa) {
-    mostrarToast('Pedido cancelado. Esta tienda no tiene número de confirmación.', 'warning', 7000);
+    mostrarToast('Pedido cancelado. Esta tienda no tiene número de soporte y entrega. Configúralo en el perfil de admin.', 'warning', 7000);
     return;
   }
   abrirWhatsAppPreferirApp(wa, mensaje);
@@ -6228,18 +6236,32 @@ function whatsappMensaje(numero) {
 }
 
 function obtenerSoporteWhatsApp(pedido) {
-  const tid = pedido ? idTiendaPedido(pedido) : (tiendaActivaId || TIENDA_DEFAULT_ID);
-  const limpio = digitosTelefonoConfirmacionTienda(tid);
+  const tid = pedido ? idTiendaPedido(pedido) : '';
+  const limpio = tid ? digitosTelefonoConfirmacionTienda(tid) : '';
   if (!limpio) return '';
   return limpio.startsWith('57') ? limpio : `57${limpio}`;
 }
 
-function soporteLlamarWhatsApp() {
-  window.open(`https://wa.me/${obtenerSoporteWhatsApp()}`, '_blank');
+function avisarSiFaltaTelefonoTienda(pedido) {
+  const wa = obtenerSoporteWhatsApp(pedido);
+  if (wa) return wa;
+  const nombre = pedido ? nombreTiendaDePedido(pedido) : 'esta tienda';
+  mostrarToast(`${nombre} no tiene número de soporte y entrega. Configúralo en el perfil de admin.`, 'warning', 7000);
+  return '';
 }
 
-function soporteLlamadaNormal() {
-  const limpio = digitosTelefonoConfirmacionTienda(tiendaActivaId);
+function soporteLlamarWhatsApp(index) {
+  const pedido = pedidos[index];
+  const wa = avisarSiFaltaTelefonoTienda(pedido);
+  if (!wa) return;
+  window.open(`https://wa.me/${wa}`, '_blank');
+}
+
+function soporteLlamadaNormal(index) {
+  const pedido = pedidos[index];
+  const wa = avisarSiFaltaTelefonoTienda(pedido);
+  if (!wa) return;
+  const limpio = wa.startsWith('57') ? wa.slice(2) : wa;
   window.location.href = `tel:+57${limpio}`;
 }
 
@@ -6479,7 +6501,8 @@ function confirmarMensajeSoporteFaltanProductos() {
   }
   const faltantesTxt = lineasFaltantes.join('\n');
   const mensaje = `${etiquetaPedidoParaTienda(pedido)}\nEl cliente indica que le hacen falta productos.\nFaltante(s):\n${faltantesTxt}\nProducto(s) del pedido:\n${productosPedido}`;
-  const wa = obtenerSoporteWhatsApp(pedido);
+  const wa = avisarSiFaltaTelefonoTienda(pedido);
+  if (!wa) return;
   abrirWhatsAppPreferirApp(wa, mensaje);
   cerrarModalMensajeSoporte();
 }
@@ -6502,7 +6525,8 @@ function confirmarMensajeSoportePersonalizado() {
   const idPedido = pedido.id != null ? pedido.id : 'N/A';
   const productosTxt = textoProductosEntregaParaSoporte(pedido);
   const mensaje = `${etiquetaPedidoParaTienda(pedido)} ${limpio}\nProductos a entregar:\n${productosTxt}`;
-  const wa = obtenerSoporteWhatsApp(pedido);
+  const wa = avisarSiFaltaTelefonoTienda(pedido);
+  if (!wa) return;
   void copiarTextoAlPortapapeles(mensaje, 'Mensaje copiado. Pégalo en el chat de WhatsApp.').then((copiado) => {
     if (copiado) abrirWhatsAppChat(wa);
   cerrarModalMensajeSoporte();
@@ -6547,7 +6571,8 @@ function enviarMensajeSoporte(tipoProblema) {
   const mensaje = construirMensajeSoporte(pedido, tipoProblema);
   if (!mensaje) return;
 
-  const wa = obtenerSoporteWhatsApp(pedido);
+  const wa = avisarSiFaltaTelefonoTienda(pedido);
+  if (!wa) return;
   abrirWhatsAppPreferirApp(wa, mensaje);
   cerrarModalMensajeSoporte();
 }
@@ -7040,13 +7065,13 @@ function enviarMensajeTiendaFlujoPostCierre() {
     return;
   }
   const pedidoFlujo = obtenerPedidoPorId(flujo.pedidoId, null, flujo.tiendaId).pedido;
-  const numeroAdmin = obtenerSoporteWhatsApp(pedidoFlujo);
+  const numeroAdmin = avisarSiFaltaTelefonoTienda(pedidoFlujo);
   const mensaje = String(flujo.mensajeTienda || '');
   flujo.fase = 'esperando_retorno_tienda';
   flujoPostCierreEstabaOculto = false;
   void copiarTextoAlPortapapeles(mensaje, toastMensajeTiendaFlujo(flujo.tipo));
   // Chat vacío: el mensajero pega el texto (y adjunta la foto).
-  abrirWhatsAppChat(numeroAdmin);
+  if (numeroAdmin) abrirWhatsAppChat(numeroAdmin);
 }
 
 function continuarConSiguientePedidoTrasCierre() {
@@ -7504,12 +7529,12 @@ async function registrarDevolucionCliente(index, pedidoId, monto, metodo) {
   renderPedidos();
   actualizarMarcadores();
 
-  const numeroAdmin = obtenerSoporteWhatsApp(pedido);
+  const numeroAdmin = avisarSiFaltaTelefonoTienda(pedido);
   void copiarTextoAlPortapapeles(
     mensaje,
     'Mensaje copiado. Pégalo en el chat y adjunta la foto de la devolución.'
   );
-  abrirWhatsAppChat(numeroAdmin);
+  if (numeroAdmin) abrirWhatsAppChat(numeroAdmin);
 
   void persistirHistorialTrasCierrePedido(pedido);
   window.setTimeout(() => {
@@ -7598,12 +7623,12 @@ async function registrarEntregaConPago(index, pedidoId, datosPago) {
 
   // Copiar texto y abrir chat vacío (sin mensaje precargado) para pegar y adjuntar foto.
   if (enviarWhatsAppAdmin) {
-    const numeroAdmin = obtenerSoporteWhatsApp(pedido);
+    const numeroAdmin = avisarSiFaltaTelefonoTienda(pedido);
     void copiarTextoAlPortapapeles(
       mensaje,
       'Mensaje copiado. Pégalo en el chat y adjunta la foto de entrega.'
     );
-    abrirWhatsAppChat(numeroAdmin);
+    if (numeroAdmin) abrirWhatsAppChat(numeroAdmin);
   }
 
   void persistirHistorialTrasCierrePedido(pedido);
