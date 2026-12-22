@@ -513,6 +513,31 @@ button.fab-app-btn[data-lucide] {
   gap: 4px;
 }
 
+.custom-marker {
+  background: transparent;
+  border: none;
+}
+
+.marcador-pedido-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+
+.marcador-tienda-nombre {
+  max-width: 104px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+
 .tienda-color-punto {
   display: inline-block;
   width: 12px;

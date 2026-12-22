@@ -114,6 +114,22 @@ function agruparItemsPedidoPorTienda(items) {
   return grupos;
 }
 
+function agruparItemsConsecutivosPorTienda(items) {
+  const grupos = [];
+  for (const item of items || []) {
+    const pedido = item && item.pedido ? item.pedido : item;
+    if (!pedido) continue;
+    const tid = idTiendaPedido(pedido);
+    const ultimo = grupos[grupos.length - 1];
+    if (!ultimo || ultimo.id !== tid) {
+      grupos.push({ id: tid, nombre: nombreTiendaDePedido(pedido), items: [item] });
+    } else {
+      ultimo.items.push(item);
+    }
+  }
+  return grupos;
+}
+
 const COLORES_TIENDA = [
   '#2563eb',
   '#dc2626',
@@ -4783,7 +4799,7 @@ function anexarSeccionesPedidos(lista, claseExtra, items, textoVacio) {
     lista.appendChild(crearSeccionPedidos(claseExtra, items, textoVacio));
     return;
   }
-  for (const grupo of agruparItemsPedidoPorTienda(items)) {
+  for (const grupo of agruparItemsConsecutivosPorTienda(items)) {
     const seccion = crearSeccionPedidos(claseExtra, grupo.items, textoVacio);
     const header = document.createElement('div');
     header.className = 'pedidos-seccion-header pedidos-seccion-tienda';
@@ -4983,7 +4999,9 @@ function renderListaOrdenEntrega() {
 
     const texto = document.createElement('span');
     texto.className = 'orden-item-text';
-    texto.textContent = `Pedido #${pedido.id}`;
+    texto.textContent = esSesionMensajero()
+      ? `Pedido #${pedido.id} · ${nombreTiendaDePedido(pedido)}`
+      : `Pedido #${pedido.id}`;
 
     const acciones = document.createElement('span');
     acciones.className = 'orden-item-acciones';
@@ -5039,40 +5057,15 @@ function renderListaOrdenEntrega() {
   };
 
   if (esSesionMensajero()) {
-    const grupos = agruparItemsPedidoPorTienda(pedidosActivos);
-    grupos.forEach((grupo, indiceGrupo) => {
+    for (const grupo of agruparItemsConsecutivosPorTienda(pedidosActivos)) {
       const titulo = document.createElement('div');
       titulo.className = 'orden-tienda-titulo';
       titulo.style.background = colorTienda(grupo.id);
       titulo.style.color = colorTextoSobreTienda(colorTienda(grupo.id));
-      const nombre = document.createElement('span');
-      nombre.textContent = grupo.nombre;
-      titulo.appendChild(nombre);
-      if (grupos.length > 1) {
-        const acciones = document.createElement('span');
-        acciones.className = 'orden-tienda-acciones';
-        const mk = (delta, simbolo, etiqueta) => {
-          const b = document.createElement('button');
-          b.type = 'button';
-          b.className = 'orden-flecha';
-          b.textContent = simbolo;
-          b.title = etiqueta;
-          b.setAttribute('aria-label', etiqueta);
-          b.disabled = indiceGrupo + delta < 0 || indiceGrupo + delta >= grupos.length;
-          b.addEventListener('click', (ev) => {
-            ev.preventDefault();
-            ev.stopPropagation();
-            moverTiendaEnOrdenEntrega(grupo.id, delta);
-          });
-          return b;
-        };
-        acciones.appendChild(mk(-1, '▲', 'Entregar esta tienda antes'));
-        acciones.appendChild(mk(1, '▼', 'Entregar esta tienda después'));
-        titulo.appendChild(acciones);
-      }
+      titulo.textContent = grupo.nombre;
       listaOrden.appendChild(titulo);
       grupo.items.forEach((pedido) => listaOrden.appendChild(pintarItemOrden(pedido)));
-    });
+    }
   } else {
     pedidosActivos.forEach((pedido) => listaOrden.appendChild(pintarItemOrden(pedido)));
   }
@@ -5112,9 +5105,7 @@ function moverPedidoUnPasoEnOrdenActiva(pedidoId, delta) {
     esSesionMensajero() ? idAlmacenPedido(p) === Number(pedidoId) : Number(p.id) === Number(pedidoId)
   );
   if (!actual) return;
-  const activos = esSesionMensajero()
-    ? base.filter((p) => idTiendaPedido(p) === idTiendaPedido(actual))
-    : base;
+  const activos = base;
   const i = activos.findIndex((p) =>
     esSesionMensajero() ? idAlmacenPedido(p) === Number(pedidoId) : Number(p.id) === Number(pedidoId)
   );
@@ -5175,7 +5166,6 @@ async function notificarMensajerosOrdenActualizado() {
 }
 
 function moverPedidoPorId(draggedId, targetId) {
-  if (!pedidosMismaTiendaParaRuta(draggedId, targetId)) return false;
   const draggedIndex = indicePedidoVista(draggedId);
   const targetIndex = indicePedidoVista(targetId);
   if (draggedIndex < 0 || targetIndex < 0 || draggedIndex === targetIndex) return false;
@@ -5233,7 +5223,6 @@ function pedidosMismaTiendaParaRuta(idA, idB) {
 
 function moverPedidoAntesDeId(draggedId, beforeId) {
   if (Number(draggedId) === Number(beforeId)) return false;
-  if (!pedidosMismaTiendaParaRuta(draggedId, beforeId)) return false;
   const draggedIndex = indicePedidoVista(draggedId);
   if (draggedIndex < 0) return false;
   const [removed] = pedidos.splice(draggedIndex, 1);
@@ -5249,7 +5238,6 @@ function moverPedidoAntesDeId(draggedId, beforeId) {
 /** Inserta el pedido inmediatamente después de `afterId` (tras quitar el arrastrado del array). */
 function moverPedidoDespuesDeId(draggedId, afterId) {
   if (Number(draggedId) === Number(afterId)) return false;
-  if (!pedidosMismaTiendaParaRuta(draggedId, afterId)) return false;
   const draggedIndex = indicePedidoVista(draggedId);
   if (draggedIndex < 0) return false;
   const [removed] = pedidos.splice(draggedIndex, 1);
@@ -9107,26 +9095,40 @@ function datosIconoMarcador(pedidoId) {
     numero: pedido && pedido.id != null ? pedido.id : pedidoId,
     estado: obtenerEstadoVisualPedido(pedidoId),
     color,
+    tienda: pedido ? nombreTiendaDePedido(pedido) : '',
   };
 }
 
-function crearIconoMarcador(numPedido, estado = 'pendiente', colorTiendaMarcador) {
+function crearIconoMarcador(numPedido, estado = 'pendiente', colorTiendaMarcador, nombreTienda) {
   const fondo = normalizarColorTienda(colorTiendaMarcador) || '#2563eb';
   const texto = colorTextoSobreTienda(fondo);
   const borde = estado === 'enCurso' ? '#16a34a' : estado === 'entregado' ? '#6b7280' : '#ffffff';
   const opacidad = estado === 'entregado' ? '0.72' : '1';
+  const tienda = String(nombreTienda || '').trim();
+  const etiqueta = tienda
+    ? `<div class="marcador-tienda-nombre" style="background:${fondo};color:${texto};">${escapeHtmlTexto(tienda)}</div>`
+    : '';
   const html = `
-    <div style="background-color:${fondo};color:${texto};width:35px;height:35px;opacity:${opacidad};
-                border-radius:50%;display:flex;align-items:center;justify-content:center;
-                font-weight:bold;font-size:14px;border:3px solid ${borde};box-shadow:0 2px 5px rgba(0,0,0,0.3);">
-      #${numPedido}
+    <div class="marcador-pedido-wrap" style="opacity:${opacidad};">
+      ${etiqueta}
+      <div style="background-color:${fondo};color:${texto};width:35px;height:35px;
+                  border-radius:50%;display:flex;align-items:center;justify-content:center;
+                  font-weight:bold;font-size:14px;border:3px solid ${borde};box-shadow:0 2px 5px rgba(0,0,0,0.3);">
+        #${numPedido}
+      </div>
     </div>`;
-  return L.divIcon({ html, className: 'custom-marker', iconSize: [35, 35], iconAnchor: [17, 17] });
+  const alto = tienda ? 58 : 35;
+  return L.divIcon({
+    html,
+    className: 'custom-marker',
+    iconSize: [tienda ? 108 : 35, alto],
+    iconAnchor: [tienda ? 54 : 17, alto],
+  });
 }
 
 function iconoMarcadorDePedido(pedidoId) {
   const datos = datosIconoMarcador(pedidoId);
-  return crearIconoMarcador(datos.numero, datos.estado, datos.color);
+  return crearIconoMarcador(datos.numero, datos.estado, datos.color, datos.tienda);
 }
 
 function geocodificarDireccion(direccion, pedidoId, productos, callback) {
