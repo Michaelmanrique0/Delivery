@@ -669,6 +669,20 @@ html.dark .pedido.cancelado .pedido-numero {
   border-top: none;
 }
 
+.totales-resumen-por-tienda {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.resumen-tienda-titulo {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
 .totales-resumen {
   display: grid;
   grid-template-columns: 1fr;

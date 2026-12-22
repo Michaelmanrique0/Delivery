@@ -11,7 +11,7 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon.svg">
 <link rel="stylesheet" href="tailwind.css?v=20261106mobfix">
-<link rel="stylesheet" href="style.css?v=20261222orden">
+<link rel="stylesheet" href="style.css?v=20261222resumen">
 <script>
 (function () {
   try {
@@ -296,6 +296,7 @@
       <select id="bulkAssignSelect" class="bulk-assign-select ui-input" aria-label="Mensajero para asignación masiva"></select>
       <button type="button" id="bulkAssignBtn" class="btn-primary rounded-2xl">Aplicar</button>
     </div>
+    <div id="totalesResumenPorTienda" class="totales-resumen-por-tienda" style="display: none;"></div>
     <div class="totales-resumen" id="totalesResumen" style="display: none;">
       <div class="total-item total-recogido-dia rounded-2xl">
         <span class="total-icon icon-recogido-dia"><span data-lucide="banknote"></span></span>
@@ -447,11 +448,11 @@
 
 <script src="ui/lucide.js?v=20261106bento"></script>
 <script src="ui/theme.js?v=20261106bento"></script>
-<script src="app.js?v=20261222orden" defer></script>
+<script src="app.js?v=20261222resumen" defer></script>
 <script>
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', function () {
-    navigator.serviceWorker.register('./sw.js?v=20261222orden').catch(function (err) {
+    navigator.serviceWorker.register('./sw.js?v=20261222resumen').catch(function (err) {
       console.warn('[sw] No se pudo registrar:', err);
     });
   });

@@ -4230,6 +4230,34 @@ function calcularTotalesEntregaPedidos(arr) {
   };
 }
 
+function pintarResumenDiaPorTienda() {
+  const host = document.getElementById('totalesResumenPorTienda');
+  const unico = document.getElementById('totalesResumen');
+  if (!host) return;
+  if (!esSesionMensajero()) {
+    host.style.display = 'none';
+    host.innerHTML = '';
+    return;
+  }
+  if (unico) unico.style.display = 'none';
+  const grupos = agruparItemsPedidoPorTienda(pedidosVistaOperacion());
+  const bloques = [];
+  for (const grupo of grupos) {
+    const pedidosGrupo = grupo.items;
+    const totales = calcularTotalesEntregaPedidos(pedidosGrupo);
+    if (!totales.hayDatos) continue;
+    const color = colorTienda(grupo.id);
+    bloques.push(
+      `<section class="resumen-tienda">` +
+        `<h3 class="resumen-tienda-titulo" style="background:${escapeHtmlAttr(color)};color:${escapeHtmlAttr(colorTextoSobreTienda(color))}">${escapeHtmlTexto(grupo.nombre)}</h3>` +
+        htmlBloqueTotalesResumen(totales) +
+      `</section>`
+    );
+  }
+  host.innerHTML = bloques.join('');
+  host.style.display = bloques.length ? 'flex' : 'none';
+}
+
 function htmlBloqueTotalesResumen(totales, opts = {}) {
   const ocultarNequi = !!(opts && opts.ocultarNequi);
   const ocultarTotalDelDia = !!(opts && opts.ocultarTotalDelDia);
@@ -4482,6 +4510,11 @@ function renderPedidos() {
     actualizarPestañasListaPedidos([], [], [], []);
     const elResumenVacio = document.getElementById('totalesResumen');
     if (elResumenVacio) elResumenVacio.style.display = 'none';
+    const elResumenTiendasVacio = document.getElementById('totalesResumenPorTienda');
+    if (elResumenTiendasVacio) {
+      elResumenTiendasVacio.style.display = 'none';
+      elResumenTiendasVacio.innerHTML = '';
+    }
     renderTotalesAdminPorMensajero();
     if (esSesionAdmin()) renderPanelAsignacionesMensajeros();
     renderPanelLinksMapsPendientes();
@@ -4508,9 +4541,10 @@ function renderPedidos() {
 
   renderTotalesAdminPorMensajero();
 
+  pintarResumenDiaPorTienda();
   const elResumen = document.getElementById('totalesResumen');
   const totales = calcularTotalesEntregaPedidos(pedidosVistaOperacion());
-  if (elResumen) {
+  if (elResumen && !esSesionMensajero()) {
     const elTotalDelDia = document.getElementById('totalDelDia');
     const elRecogidoDia = document.getElementById('totalRecogidoDia');
     const elPagoDomiciliario = document.getElementById('totalPagoDomiciliario');
