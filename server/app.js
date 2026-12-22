@@ -1191,6 +1191,34 @@ function parseJsonMeta(raw, fallback) {
 }
 
 const TELEFONO_CONFIRMACION_DEFAULT = '3213153165';
+const COLORES_TIENDA = [
+  '#2563eb',
+  '#dc2626',
+  '#059669',
+  '#d97706',
+  '#7c3aed',
+  '#db2777',
+  '#0891b2',
+  '#4f46e5',
+  '#65a30d',
+  '#ea580c',
+];
+
+function normalizarColorTienda(raw) {
+  const color = String(raw || '').trim();
+  return /^#[0-9a-fA-F]{6}$/.test(color) ? color.toLowerCase() : '';
+}
+
+function colorTiendaDisponible(tiendas, preferido) {
+  const usado = new Set(
+    (tiendas || []).map((t) => normalizarColorTienda(t && t.color)).filter(Boolean)
+  );
+  const pedido = normalizarColorTienda(preferido);
+  if (pedido && !usado.has(pedido)) return pedido;
+  const libre = COLORES_TIENDA.find((c) => !usado.has(c));
+  if (libre) return libre;
+  return COLORES_TIENDA[(tiendas || []).length % COLORES_TIENDA.length];
+}
 
 function normalizarTelefonoConfirmacion(raw) {
   return String(raw || '').replace(/\D/g, '').slice(0, 15);
@@ -1203,7 +1231,8 @@ function serializarTiendaCatalogo(t) {
   if (!telefonoConfirmacion && id === TIENDA_ID_DEFAULT) {
     telefonoConfirmacion = TELEFONO_CONFIRMACION_DEFAULT;
   }
-  return { id, nombre, telefonoConfirmacion, avisoPorNombre: !!(t && t.avisoPorNombre) };
+  const color = normalizarColorTienda(t && t.color);
+  return { id, nombre, telefonoConfirmacion, avisoPorNombre: !!(t && t.avisoPorNombre), color };
 }
 
 async function asegurarCatalogoTiendas() {
@@ -1211,11 +1240,19 @@ async function asegurarCatalogoTiendas() {
   if (data && Array.isArray(data.tiendas) && data.tiendas.length) {
     const tiendas = data.tiendas.map(serializarTiendaCatalogo).filter((t) => t.id && t.nombre);
     if (tiendas.length) {
-      return { tiendas, defaultId: data.defaultId || tiendas[0].id };
+      let cambioColor = false;
+      for (const tienda of tiendas) {
+        if (tienda.color) continue;
+        tienda.color = colorTiendaDisponible(tiendas, '');
+        cambioColor = true;
+      }
+      const catalogo = { tiendas, defaultId: data.defaultId || tiendas[0].id };
+      if (cambioColor) await setMeta(TIENDAS_META_KEY, JSON.stringify(catalogo));
+      return catalogo;
     }
   }
   const inicial = {
-    tiendas: [serializarTiendaCatalogo(TIENDA_DEFAULT)],
+    tiendas: [serializarTiendaCatalogo({ ...TIENDA_DEFAULT, color: COLORES_TIENDA[0] })],
     defaultId: TIENDA_DEFAULT.id,
   };
   await setMeta(TIENDAS_META_KEY, JSON.stringify(inicial));
@@ -1283,12 +1320,13 @@ app.post(
     }
     const id = `t-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
     const telefonoConfirmacion = normalizarTelefonoConfirmacion(req.body?.telefonoConfirmacion);
-    catalogo.tiendas.push({ id, nombre, telefonoConfirmacion, avisoPorNombre: false });
+    const color = colorTiendaDisponible(catalogo.tiendas, req.body?.color);
+    catalogo.tiendas.push({ id, nombre, telefonoConfirmacion, avisoPorNombre: false, color });
     await setMeta(TIENDAS_META_KEY, JSON.stringify(catalogo));
     const mapa = await mapaTiendaActivaUsuarios();
     escribirTiendaActivaGuardada(mapa, req.user.id, id);
     await setMeta(TIENDA_ACTIVA_META_KEY, JSON.stringify(mapa));
-    const tienda = serializarTiendaCatalogo({ id, nombre, telefonoConfirmacion, avisoPorNombre: false });
+    const tienda = serializarTiendaCatalogo({ id, nombre, telefonoConfirmacion, avisoPorNombre: false, color });
     res.status(201).json({
       ok: true,
       tienda,
@@ -1353,11 +1391,13 @@ app.put(
     }
     const avisoPorNombre =
       typeof req.body?.avisoPorNombre === 'boolean' ? req.body.avisoPorNombre : !!actual.avisoPorNombre;
+    const color = normalizarColorTienda(req.body?.color) || actual.color || colorTiendaDisponible(catalogo.tiendas, '');
     catalogo.tiendas[ix] = serializarTiendaCatalogo({
       ...actual,
       nombre,
       telefonoConfirmacion,
       avisoPorNombre,
+      color,
     });
     await setMeta(TIENDAS_META_KEY, JSON.stringify(catalogo));
     res.json({ ok: true, tienda: catalogo.tiendas[ix], tiendas: catalogo.tiendas });

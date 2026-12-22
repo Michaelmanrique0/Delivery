@@ -100,7 +100,6 @@ function pedidosVistaOperacion() {
 function agruparItemsPedidoPorTienda(items) {
   const grupos = [];
   const porId = new Map();
-  const ordenCatalogo = catalogoTiendas.map((t) => String(t.id));
   for (const item of items || []) {
     const pedido = item && item.pedido ? item.pedido : item;
     if (!pedido) continue;
@@ -112,12 +111,43 @@ function agruparItemsPedidoPorTienda(items) {
     }
     porId.get(tid).items.push(item);
   }
-  grupos.sort((a, b) => {
-    const ia = ordenCatalogo.indexOf(a.id);
-    const ib = ordenCatalogo.indexOf(b.id);
-    return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib);
-  });
   return grupos;
+}
+
+const COLORES_TIENDA = [
+  '#2563eb',
+  '#dc2626',
+  '#059669',
+  '#d97706',
+  '#7c3aed',
+  '#db2777',
+  '#0891b2',
+  '#4f46e5',
+  '#65a30d',
+  '#ea580c',
+];
+
+function normalizarColorTienda(raw) {
+  const color = String(raw || '').trim();
+  return /^#[0-9a-fA-F]{6}$/.test(color) ? color.toLowerCase() : '';
+}
+
+function colorTienda(tiendaId) {
+  const tid = String(tiendaId || '').trim();
+  const tienda = catalogoTiendas.find((t) => String(t.id) === tid);
+  const guardado = normalizarColorTienda(tienda && tienda.color);
+  if (guardado) return guardado;
+  const ix = Math.max(0, catalogoTiendas.findIndex((t) => String(t.id) === tid));
+  return COLORES_TIENDA[ix % COLORES_TIENDA.length];
+}
+
+function colorTextoSobreTienda(color) {
+  const hex = normalizarColorTienda(color) || '#2563eb';
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  const luz = (r * 299 + g * 587 + b * 114) / 1000;
+  return luz > 160 ? '#111827' : '#ffffff';
 }
 
 function clavePedido(pedido) {
@@ -572,6 +602,7 @@ function htmlFichaTiendaAdmin(t, conRadio) {
     `<input type="text" class="ui-input tienda-admin-telefono" inputmode="numeric" maxlength="15" value="${escapeHtmlAttr(tel)}" placeholder="10 dígitos" autocomplete="off">` +
     `</label>` +
     `</div>` +
+    `<p class="tienda-admin-aviso-modo"><span class="tienda-color-punto" style="background:${escapeHtmlAttr(colorTienda(id))}"></span> Color en el mapa</p>` +
     `<p class="tienda-admin-aviso-modo">Aviso a la tienda: ${t.avisoPorNombre ? 'por nombre del cliente' : 'por número de pedido'}</p>` +
     `<div class="tienda-admin-card-acciones">` +
     `<button type="button" class="btn-primary rounded-2xl tienda-admin-guardar">${uiIcon('square-pen')} Guardar</button>` +
@@ -599,6 +630,7 @@ function pintarListaTiendasCambio() {
       return (
         '<label class="config-check tienda-opcion-radio">' +
         `<input type="radio" name="tiendaActivaOpcion" value="${escapeHtmlAttr(id)}"${checked}>` +
+        `<span class="tienda-color-punto" style="background:${escapeHtmlAttr(colorTienda(id))}"></span>` +
         `<span>${escapeHtmlTexto(t.nombre || 'Tienda')}</span>` +
         '</label>'
       );
@@ -4755,6 +4787,8 @@ function anexarSeccionesPedidos(lista, claseExtra, items, textoVacio) {
     const seccion = crearSeccionPedidos(claseExtra, grupo.items, textoVacio);
     const header = document.createElement('div');
     header.className = 'pedidos-seccion-header pedidos-seccion-tienda';
+    header.style.background = colorTienda(grupo.id);
+    header.style.color = colorTextoSobreTienda(colorTienda(grupo.id));
     header.textContent = grupo.nombre;
     seccion.insertBefore(header, seccion.firstChild);
     lista.appendChild(seccion);
@@ -5005,16 +5039,70 @@ function renderListaOrdenEntrega() {
   };
 
   if (esSesionMensajero()) {
-    for (const grupo of agruparItemsPedidoPorTienda(pedidosActivos)) {
+    const grupos = agruparItemsPedidoPorTienda(pedidosActivos);
+    grupos.forEach((grupo, indiceGrupo) => {
       const titulo = document.createElement('div');
       titulo.className = 'orden-tienda-titulo';
-      titulo.textContent = grupo.nombre;
+      titulo.style.background = colorTienda(grupo.id);
+      titulo.style.color = colorTextoSobreTienda(colorTienda(grupo.id));
+      const nombre = document.createElement('span');
+      nombre.textContent = grupo.nombre;
+      titulo.appendChild(nombre);
+      if (grupos.length > 1) {
+        const acciones = document.createElement('span');
+        acciones.className = 'orden-tienda-acciones';
+        const mk = (delta, simbolo, etiqueta) => {
+          const b = document.createElement('button');
+          b.type = 'button';
+          b.className = 'orden-flecha';
+          b.textContent = simbolo;
+          b.title = etiqueta;
+          b.setAttribute('aria-label', etiqueta);
+          b.disabled = indiceGrupo + delta < 0 || indiceGrupo + delta >= grupos.length;
+          b.addEventListener('click', (ev) => {
+            ev.preventDefault();
+            ev.stopPropagation();
+            moverTiendaEnOrdenEntrega(grupo.id, delta);
+          });
+          return b;
+        };
+        acciones.appendChild(mk(-1, '▲', 'Entregar esta tienda antes'));
+        acciones.appendChild(mk(1, '▼', 'Entregar esta tienda después'));
+        titulo.appendChild(acciones);
+      }
       listaOrden.appendChild(titulo);
       grupo.items.forEach((pedido) => listaOrden.appendChild(pintarItemOrden(pedido)));
-    }
+    });
   } else {
     pedidosActivos.forEach((pedido) => listaOrden.appendChild(pintarItemOrden(pedido)));
   }
+}
+
+function moverTiendaEnOrdenEntrega(tiendaId, delta) {
+  if (!esSesionMensajero()) return;
+  const tid = String(tiendaId || '');
+  const orden = [];
+  for (const p of pedidos) {
+    const id = idTiendaPedido(p);
+    if (!orden.includes(id)) orden.push(id);
+  }
+  const i = orden.indexOf(tid);
+  const j = i + Number(delta);
+  if (i < 0 || j < 0 || j >= orden.length) return;
+  const tmp = orden[i];
+  orden[i] = orden[j];
+  orden[j] = tmp;
+  const porTienda = new Map();
+  for (const p of pedidos) {
+    const id = idTiendaPedido(p);
+    if (!porTienda.has(id)) porTienda.set(id, []);
+    porTienda.get(id).push(p);
+  }
+  pedidos = orden.flatMap((id) => porTienda.get(id) || []);
+  marcarRutaOrdenPendiente();
+  guardarPedidos();
+  renderPedidos();
+  redibujarRutaDebounced(120);
 }
 
 /** Mueve un pedido activo una posición arriba/abajo en la lista de ruta (mismo criterio que el panel lateral). */
@@ -8851,18 +8939,18 @@ function aplicarSeparacionVisualMarcadores() {
       const newLng = centroLng + dLng;
       const { item } = datos[idx];
       const pedidoId = item.pedidoId;
-      const p = pedidoVistaPorId(pedidoId);
+      const p = pedidoDeMarcador(pedidoId);
       const prods = p?.productos || [];
       mapa.removeLayer(item.marker);
-      const estadoVisual = obtenerEstadoVisualPedido(Number(pedidoId));
       const marker = L.marker([newLat, newLng], {
-        icon: crearIconoMarcador(Number(pedidoId), estadoVisual),
+        icon: iconoMarcadorDePedido(pedidoId),
       }).addTo(mapa);
       marker.bindPopup(htmlPopupPedidoMapa(pedidoId, prods));
       const ix = marcadores.findIndex((m) => Number(m.pedidoId) === Number(pedidoId));
       if (ix >= 0) {
         marcadores[ix] = {
           pedidoId,
+          storageId: item.storageId,
           marker,
           latReal: datos[idx].lat,
           lngReal: datos[idx].lng,
@@ -9012,20 +9100,33 @@ function obtenerEstadoVisualPedido(pedidoId) {
   return 'pendiente';
 }
 
-function crearIconoMarcador(numPedido, estado = 'pendiente') {
-  const colores = {
-    pendiente: { fondo: '#2563eb', texto: '#ffffff' },
-    enCurso: { fondo: '#16a34a', texto: '#ffffff' },
-    entregado: { fondo: '#6b7280', texto: '#ffffff' }
+function datosIconoMarcador(pedidoId) {
+  const pedido = pedidoDeMarcador(pedidoId);
+  const color = colorTienda(pedido ? idTiendaPedido(pedido) : tiendaActivaId);
+  return {
+    numero: pedido && pedido.id != null ? pedido.id : pedidoId,
+    estado: obtenerEstadoVisualPedido(pedidoId),
+    color,
   };
-  const estilo = colores[estado] || colores.pendiente;
+}
+
+function crearIconoMarcador(numPedido, estado = 'pendiente', colorTiendaMarcador) {
+  const fondo = normalizarColorTienda(colorTiendaMarcador) || '#2563eb';
+  const texto = colorTextoSobreTienda(fondo);
+  const borde = estado === 'enCurso' ? '#16a34a' : estado === 'entregado' ? '#6b7280' : '#ffffff';
+  const opacidad = estado === 'entregado' ? '0.72' : '1';
   const html = `
-    <div style="background-color:${estilo.fondo};color:${estilo.texto};width:35px;height:35px;
+    <div style="background-color:${fondo};color:${texto};width:35px;height:35px;opacity:${opacidad};
                 border-radius:50%;display:flex;align-items:center;justify-content:center;
-                font-weight:bold;font-size:14px;border:3px solid white;box-shadow:0 2px 5px rgba(0,0,0,0.3);">
+                font-weight:bold;font-size:14px;border:3px solid ${borde};box-shadow:0 2px 5px rgba(0,0,0,0.3);">
       #${numPedido}
     </div>`;
   return L.divIcon({ html, className: 'custom-marker', iconSize: [35, 35], iconAnchor: [17, 17] });
+}
+
+function iconoMarcadorDePedido(pedidoId) {
+  const datos = datosIconoMarcador(pedidoId);
+  return crearIconoMarcador(datos.numero, datos.estado, datos.color);
 }
 
 function geocodificarDireccion(direccion, pedidoId, productos, callback) {
@@ -9040,8 +9141,7 @@ function geocodificarDireccion(direccion, pedidoId, productos, callback) {
           if (callback) callback(null);
           return;
         }
-        const estadoVisual = obtenerEstadoVisualPedido(Number(pedidoId));
-        const marker = L.marker([lat, lng], { icon: crearIconoMarcador(Number(pedidoId), estadoVisual) }).addTo(mapa);
+        const marker = L.marker([lat, lng], { icon: iconoMarcadorDePedido(pedidoId) }).addTo(mapa);
         marker.bindPopup(
           '<div style="padding:5px;min-width:200px;">' +
             `<h3 style="margin:0 0 10px 0;color:#4CAF50;font-size:16px;">Pedido #${(pedidoDeMarcador(pedidoId) || {}).id || pedidoId}</h3>` +
@@ -9267,8 +9367,7 @@ function procesarURLMapaPedido(url, pedidoId, productos, callback) {
   }
 
   try {
-    const estadoVisual = obtenerEstadoVisualPedido(Number(pedidoId));
-    const marker = L.marker([lat, lng], { icon: crearIconoMarcador(Number(pedidoId), estadoVisual) }).addTo(mapa);
+    const marker = L.marker([lat, lng], { icon: iconoMarcadorDePedido(pedidoId) }).addTo(mapa);
     marker.bindPopup(htmlPopupPedidoMapa(pedidoId, productos));
     const pedidoMarcador = pedidoDeMarcador(pedidoId);
     marcadores.push({
