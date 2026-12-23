@@ -57,6 +57,7 @@ const PEDIDOS_REV_KEY = 'deliveryPedidosRev_v1';
 const RUTA_REV_KEY = 'deliveryRutaRev_v1';
 /** Revisión local monotónica: evita que un PUT viejo gane a uno nuevo. */
 let pedidosLocalRev = 0;
+let pedidosCatalogRev = 0;
 let rutaLocalRev = 0;
 /** Lista de mensajeros para asignación (solo admin). */
 let listaMensajerosCache = [];
@@ -187,6 +188,7 @@ function siguienteIdAlmacen() {
     if (n > max) max = n;
   }
   let id = max + 1;
+  asegurarPedidosEliminadosCargados();
   while (pedidosEliminadosEnSesion.has(String(id))) id += 1;
   return id;
 }
@@ -894,18 +896,14 @@ function configurarSoporteOfflineApp() {
 async function reintentarSyncTrasRecuperarConexion() {
   if (!sesionUsuario || !appEstaOnline()) return;
   try {
-    if (hayPedidosSyncPendiente()) {
+    // Primero se lee el servidor: al pasar de WiFi a datos no se sube la copia vieja del aparato.
+    await refrescarPedidosDesdeApi();
+    if (hayPedidosSyncPendiente() && (!esSesionAdmin() || edicionPedidosEnEstaSesion)) {
       await syncPedidosAlServidor();
-    }
-  } catch (e) {
-    console.error(e);
-  }
-  try {
-    if (!hayPedidosSyncPendiente()) {
       await refrescarPedidosDesdeApi();
-      renderPedidos();
-      actualizarMarcadores();
     }
+    renderPedidos();
+    actualizarMarcadores();
   } catch (e) {
     console.error(e);
   }
@@ -1018,6 +1016,53 @@ function getPedidosRevKey() {
   const uid = sesionUsuario?.id || getAuthActiveUserId();
   if (!uid) return PEDIDOS_REV_KEY;
   return `${PEDIDOS_REV_KEY}_${uid}`;
+}
+
+function getPedidosCatalogRevKey() {
+  const uid = sesionUsuario?.id || getAuthActiveUserId() || '0';
+  return `deliveryPedidosCatalogRev_v1_${uid}`;
+}
+
+function getPedidosBorradosServidorKey() {
+  const uid = sesionUsuario?.id || getAuthActiveUserId() || '0';
+  return `deliveryPedidosBorradosServidor_v1_${uid}`;
+}
+
+function cargarPedidosCatalogRev() {
+  try {
+    pedidosCatalogRev = Math.max(0, Math.floor(Number(localStorage.getItem(getPedidosCatalogRevKey()) || '0') || 0));
+  } catch (_e) {
+    pedidosCatalogRev = 0;
+  }
+  return pedidosCatalogRev;
+}
+
+function guardarPedidosCatalogRev(rev) {
+  const n = Math.max(0, Math.floor(Number(rev) || 0));
+  pedidosCatalogRev = n;
+  try {
+    localStorage.setItem(getPedidosCatalogRevKey(), String(n));
+  } catch (_e) {}
+  return n;
+}
+
+function recordarBorradosServidor(ids) {
+  if (!Array.isArray(ids) || !ids.length) return;
+  asegurarPedidosEliminadosCargados();
+  for (const raw of ids) {
+    const id = Number(raw);
+    if (Number.isFinite(id) && id > 0) pedidosEliminadosEnSesion.add(String(id));
+  }
+  try {
+    localStorage.setItem(getPedidosBorradosServidorKey(), JSON.stringify([...pedidosEliminadosEnSesion]));
+    sessionStorage.setItem(claveBorradosPedidos(), JSON.stringify([...pedidosEliminadosEnSesion]));
+  } catch (_e) {}
+}
+
+function aplicarMetaCatalogoDesdeServidor(data) {
+  if (!data || typeof data !== 'object') return;
+  if (data.clientRevision != null) guardarPedidosCatalogRev(data.clientRevision);
+  if (Array.isArray(data.deletedIds)) recordarBorradosServidor(data.deletedIds);
 }
 
 function getRutaRevKey() {
@@ -1219,10 +1264,12 @@ function flushSyncPedidosAlSalir() {
     };
     if (esSesionAdmin()) {
       const revEnviada = pedidosLocalRev || cargarPedidosLocalRev();
+      const catalogRevEnviada = pedidosCatalogRev || cargarPedidosCatalogRev();
       const body = JSON.stringify({
-        orders,
-        orderIndex: orders.map((p) => idAlmacenPedido(p)),
+        orders: filtrarPedidosEliminados(orders),
+        orderIndex: filtrarPedidosEliminados(orders).map((p) => idAlmacenPedido(p)),
         clientRevision: revEnviada,
+        catalogRevision: catalogRevEnviada,
         clientUpdatedAt: leerEdicionLocalPedidos(),
       });
       void fetch('/api/orders', {
@@ -1298,7 +1345,6 @@ function configurarRefrescoPedidosMensajero() {
     if (document.visibilityState === 'hidden') return;
     if (hayAlgunModalAbierto()) return;
     if (syncPedidosEnCurso) return;
-    if (esSesionAdmin() && hayPedidosSyncPendiente()) return;
     const antes = firmaPedidosParaRefresco();
     refrescarPedidosDesdeApi()
       .then(() => {
@@ -1367,12 +1413,14 @@ async function syncPedidosAlServidor() {
               orders,
               orderIndex,
               clientRevision: revAlEnviar,
+              catalogRevision: pedidosCatalogRev || cargarPedidosCatalogRev(),
               clientUpdatedAt: leerEdicionLocalPedidos(),
             }),
     });
     if (genAlEnviar !== pedidosGeneracion) {
       syncPedidosRepetir = true;
     } else if (resp && Array.isArray(resp.orders)) {
+      aplicarMetaCatalogoDesdeServidor(resp);
       aplicarPedidosDesdeServidor(resp.orders);
     }
   } else {
@@ -1401,25 +1449,11 @@ async function syncPedidosAlServidor() {
       } catch (e) {
         if (e && e.code === 'STALE_ORDERS') {
           try {
-            const srvRev = Number(e.lastRevision || 0) || 0;
-            if (srvRev > 0) {
-              pedidosLocalRev = Math.max(pedidosLocalRev || cargarPedidosLocalRev(), srvRev);
-              try {
-                localStorage.setItem(getPedidosRevKey(), String(pedidosLocalRev));
-              } catch (_e) {}
-            }
-            // Si esta sesión borró o cargó pedidos, esa lista manda: se reintenta el guardado.
-            // No se reemplaza por lo que el celular tenía guardado.
-            if (esSesionAdmin() && edicionPedidosEnEstaSesion && reintentosStalePedidos < 5) {
-              reintentosStalePedidos += 1;
-              marcarEdicionLocalPedidos();
-              marcarPedidosSyncPendiente(true);
-              syncPedidosRepetir = true;
-              continue;
-            }
             const genAlLeer = pedidosGeneracion;
             const data = await apiJson('/api/orders', { method: 'GET' });
             if (genAlLeer !== pedidosGeneracion) return;
+            pedidosCreadosEnSesion.clear();
+            aplicarMetaCatalogoDesdeServidor(data);
             aplicarPedidosDesdeServidor(data.orders);
             marcarPedidosSyncPendiente(false);
             renderPedidos();
@@ -1632,27 +1666,23 @@ async function refrescarPedidosDesdeApi() {
   if (esSesionAdmin()) {
     const data = await apiJson('/api/orders', { method: 'GET' });
     if (genAlIniciar !== pedidosGeneracion) return;
-    if (edicionPedidosEnEstaSesion) return;
-    aplicarPedidosDesdeServidor(data.orders);
     const serverRev = Number(data.clientRevision || 0) || 0;
-    if (serverRev > 0) {
-      const localRev = pedidosLocalRev || cargarPedidosLocalRev();
-    if (serverRev > localRev) {
-      pedidosLocalRev = serverRev;
-      try {
-        localStorage.setItem(getPedidosRevKey(), String(serverRev));
-      } catch (_e) {}
-    }
-    }
-    if (!edicionPedidosEnEstaSesion) marcarPedidosSyncPendiente(false);
+    const localCatalogRev = pedidosCatalogRev || cargarPedidosCatalogRev();
+    const servidorMasNuevo = serverRev > localCatalogRev;
+    if (edicionPedidosEnEstaSesion && !servidorMasNuevo) return;
+    if (servidorMasNuevo) pedidosCreadosEnSesion.clear();
+    aplicarMetaCatalogoDesdeServidor(data);
+    aplicarPedidosDesdeServidor(data.orders);
+    if (!edicionPedidosEnEstaSesion || servidorMasNuevo) marcarPedidosSyncPendiente(false);
     avisarCambioOrdenSiHaceFalta(data);
     return;
   }
 
   const data = await apiJson('/api/orders', { method: 'GET' });
   if (genAlIniciar !== pedidosGeneracion) return;
+  aplicarMetaCatalogoDesdeServidor(data);
   const delServidor = deduplicarPedidosPorId(
-    (Array.isArray(data.orders) ? data.orders : []).map(normalizarPedidoEnMemoria)
+    filtrarPedidosEliminados((Array.isArray(data.orders) ? data.orders : []).map(normalizarPedidoEnMemoria))
   );
   const serverAt = Math.max(Number(data.catalogUpdatedAt) || 0, Number(data.updatedAt) || 0);
   const localAt = leerEdicionLocalPedidos();
@@ -1675,8 +1705,9 @@ async function refrescarPedidosDesdeApi() {
     await syncPedidosAlServidor();
     const dataTrasSync = await apiJson('/api/orders', { method: 'GET' });
     if (genAlIniciar !== pedidosGeneracion) return;
+    aplicarMetaCatalogoDesdeServidor(dataTrasSync);
     const delServidorTrasSync = deduplicarPedidosPorId(
-      (Array.isArray(dataTrasSync.orders) ? dataTrasSync.orders : []).map(normalizarPedidoEnMemoria)
+      filtrarPedidosEliminados((Array.isArray(dataTrasSync.orders) ? dataTrasSync.orders : []).map(normalizarPedidoEnMemoria))
     );
     const rutaTrasSync = Math.max(0, Math.floor(Number(dataTrasSync.routeRevision || 0) || 0));
     const ordenTrasSync = !hayRutaOrdenPendiente() && rutaTrasSync > leerRutaVistaRev();
@@ -4024,8 +4055,11 @@ function asegurarPedidosEliminadosCargados() {
   if (pedidosEliminadosCargados) return;
   pedidosEliminadosCargados = true;
   try {
-    const raw = sessionStorage.getItem(claveBorradosPedidos());
-    const arr = raw ? JSON.parse(raw) : [];
+    const rawSesion = sessionStorage.getItem(claveBorradosPedidos());
+    const rawServidor = localStorage.getItem(getPedidosBorradosServidorKey());
+    const arr = []
+      .concat(rawSesion ? JSON.parse(rawSesion) : [])
+      .concat(rawServidor ? JSON.parse(rawServidor) : []);
     if (Array.isArray(arr)) arr.forEach((id) => pedidosEliminadosEnSesion.add(String(id)));
   } catch (_e) {}
 }
@@ -4038,6 +4072,7 @@ function recordarPedidoEliminado(pedido) {
   if (k) pedidosCreadosEnSesion.delete(k);
   try {
     sessionStorage.setItem(claveBorradosPedidos(), JSON.stringify([...pedidosEliminadosEnSesion]));
+    localStorage.setItem(getPedidosBorradosServidorKey(), JSON.stringify([...pedidosEliminadosEnSesion]));
   } catch (_e) {}
 }
 
@@ -5656,7 +5691,8 @@ async function borrarPedidoEnServidor(pedido) {
   const id = idAlmacenPedido(pedido);
   if (!id) return;
   try {
-    await apiJson(`/api/orders/${id}`, { method: 'DELETE' });
+    const data = await apiJson(`/api/orders/${id}`, { method: 'DELETE' });
+    aplicarMetaCatalogoDesdeServidor(data);
   } catch (e) {
     console.error(e);
   }
@@ -10204,11 +10240,12 @@ function cerrarModalQrPedidos() {
 function cargarPedidosDesdeLocalStorage() {
   migrarCachePedidosDesdeClavesAntiguas();
   cargarPedidosLocalRev();
+  cargarPedidosCatalogRev();
   cargarRutaLocalRev();
   const raw = cargarCachePedidos();
-  pedidos = deduplicarPedidosPorId((raw || []).map(normalizarPedidoEnMemoria)).map(
-    alinearNotificacionSiSiguePendiente
-  );
+  pedidos = filtrarPedidosEliminados(
+    deduplicarPedidosPorId((raw || []).map(normalizarPedidoEnMemoria))
+  ).map(alinearNotificacionSiSiguePendiente);
   if (pedidos.length > 0) {
     nextPedidoId = Math.max(...pedidos.map((p) => p.id), 0) + 1;
   } else {

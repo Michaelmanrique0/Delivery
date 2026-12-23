@@ -1613,17 +1613,53 @@ async function marcarCatalogoAdminActualizado() {
   await setMeta('orders_updated_ms', ahora);
 }
 
-app.get('/api/orders', asyncHandler(authMiddleware), asyncHandler(async (req, res) => {
+async function leerIdsPedidosBorrados() {
+  try {
+    const arr = JSON.parse((await getMeta('orders_deleted_ids_v1')) || '[]');
+    if (!Array.isArray(arr)) return [];
+    return [...new Set(arr.map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0))];
+  } catch (_e) {
+    return [];
+  }
+}
+
+async function recordarIdsPedidosBorrados(ids) {
+  const actuales = new Set(await leerIdsPedidosBorrados());
+  for (const raw of ids || []) {
+    const id = Number(raw);
+    if (Number.isFinite(id) && id > 0) actuales.add(id);
+  }
+  const lista = [...actuales];
+  const recorte = lista.length > 4000 ? lista.slice(lista.length - 4000) : lista;
+  await setMeta('orders_deleted_ids_v1', JSON.stringify(recorte));
+  return recorte;
+}
+
+async function leerMaxIdPedidoUsado() {
+  const guardado = Number((await getMeta('orders_max_id_v1')) || '0') || 0;
+  return Math.max(0, Math.floor(guardado));
+}
+
+async function recordarMaxIdPedidoUsado(ids) {
+  let max = await leerMaxIdPedidoUsado();
+  for (const raw of ids || []) {
+    const id = Number(raw);
+    if (Number.isFinite(id) && id > max) max = id;
+  }
+  await setMeta('orders_max_id_v1', String(max));
+  return max;
+}
+
+async function extrasCatalogoPedidos() {
   const lastRev = Number((await getMeta('orders_client_rev_v1')) || '0') || 0;
   const updatedAt = Number((await getMeta('orders_updated_ms')) || '0') || 0;
   const catalogUpdatedAt = Number((await getMeta('orders_catalog_ms')) || '0') || 0;
-  res.json(
-    await buildOrdersResponseForUser(req.user, {
-      clientRevision: lastRev,
-      updatedAt,
-      catalogUpdatedAt,
-    })
-  );
+  const deletedIds = await leerIdsPedidosBorrados();
+  return { clientRevision: lastRev, updatedAt, catalogUpdatedAt, deletedIds };
+}
+
+app.get('/api/orders', asyncHandler(authMiddleware), asyncHandler(async (req, res) => {
+  res.json(await buildOrdersResponseForUser(req.user, await extrasCatalogoPedidos()));
 }));
 
 app.delete(
@@ -1650,6 +1686,8 @@ app.delete(
     }
     await withOrdersWriteLock(async () => {
       await deleteOrderRow(id);
+      await recordarIdsPedidosBorrados([id]);
+      await recordarMaxIdPedidoUsado([id]);
       let orderIndex = [];
       try {
         orderIndex = JSON.parse((await getMeta('order_index')) || '[]');
@@ -1661,10 +1699,13 @@ app.delete(
       await setMeta('order_index', JSON.stringify(orderIndex));
       if (pedido.assignedTo) await quitarIdDeRutaMensajero(pedido.assignedTo, id);
       const lastRev = Number((await getMeta('orders_client_rev_v1')) || '0') || 0;
-      await setMeta('orders_client_rev_v1', String(lastRev + 1));
+      const nextRev = lastRev + 1;
+      await setMeta('orders_client_rev_v1', String(nextRev));
       await marcarCatalogoAdminActualizado();
+      res.json({ ok: true, clientRevision: nextRev, deletedIds: await leerIdsPedidosBorrados() });
+      return;
     });
-    res.json({ ok: true });
+    if (!res.headersSent) res.json({ ok: true });
   })
 );
 
@@ -1683,16 +1724,12 @@ app.put(
       orderIndex = orders.map((p) => idAlmacenPedidoServidor(p));
     }
     await withOrdersWriteLock(async () => {
-      const clientRev = Number(req.body?.clientRevision);
       const lastRev = Number((await getMeta('orders_client_rev_v1')) || '0') || 0;
-      const clientUpdatedAt = Number(req.body?.clientUpdatedAt) || 0;
+      const catalogRevision = Number(req.body?.catalogRevision);
       const serverCatalogAt = Number((await getMeta('orders_catalog_ms')) || '0') || 0;
-      // El avance del mensajero (en ruta, entregado) no vuelve obsoleto el catálogo del admin.
-      // Si no, al abrir el celular se rechazaba el borrado/carga del PC y volvían los pedidos viejos.
-      if (
-        (Number.isFinite(clientRev) && clientRev > 0 && clientRev < lastRev) ||
-        (serverCatalogAt && clientUpdatedAt && clientUpdatedAt + 1500 < serverCatalogAt)
-      ) {
+      // La revisión válida es la del servidor, no el contador local de cada aparato.
+      // Si el celular manda una copia vieja, se rechaza y no puede revivir pedidos borrados.
+      if (!Number.isFinite(catalogRevision) || catalogRevision !== lastRev) {
         res.status(409).json({
           error: 'Hay una versión más nueva de los pedidos en el servidor',
           code: 'STALE_ORDERS',
@@ -1701,11 +1738,17 @@ app.put(
         });
         return;
       }
+      const borrados = new Set(await leerIdsPedidosBorrados());
       const indice = indiceFilasPedidos(await getAllOrdersRows());
       const usados = new Set(indice.porId.keys());
-      let siguienteLibre = usados.size ? Math.max(...usados) + 1 : 1;
+      const maxUsado = Math.max(
+        await leerMaxIdPedidoUsado(),
+        usados.size ? Math.max(...usados) : 0,
+        borrados.size ? Math.max(...borrados) : 0
+      );
+      let siguienteLibre = maxUsado + 1;
       const reservarId = () => {
-        while (usados.has(siguienteLibre)) siguienteLibre += 1;
+        while (usados.has(siguienteLibre) || borrados.has(siguienteLibre)) siguienteLibre += 1;
         const id = siguienteLibre;
         usados.add(id);
         siguienteLibre += 1;
@@ -1717,6 +1760,9 @@ app.put(
         .map((p) => {
           if (!String(p.tiendaId || '').trim()) p.tiendaId = TIENDA_ID_DEFAULT;
           let almacen = idAlmacenPedidoServidor(p);
+          if (Number.isFinite(almacen) && borrados.has(almacen) && !indice.porId.has(almacen)) {
+            almacen = reservarId();
+          }
           const porId = Number.isFinite(almacen) ? indice.porId.get(almacen) : null;
           const mismaFila =
             porId &&
@@ -1725,7 +1771,13 @@ app.put(
           if (mismaFila && !emitidos.has(porId.rowId)) {
             payload = fusionarPedidoConServidor(porId.pedido, p);
             almacen = porId.rowId;
-          } else if (!Number.isFinite(almacen) || almacen <= 0 || usados.has(almacen) || emitidos.has(almacen)) {
+          } else if (
+            !Number.isFinite(almacen) ||
+            almacen <= 0 ||
+            usados.has(almacen) ||
+            emitidos.has(almacen) ||
+            borrados.has(almacen)
+          ) {
             almacen = reservarId();
           } else {
             usados.add(almacen);
@@ -1737,25 +1789,22 @@ app.put(
             payload: JSON.stringify(payload),
           };
         })
-        .filter((r) => Number.isFinite(r.id) && r.id > 0);
+        .filter((r) => r && Number.isFinite(r.id) && r.id > 0);
       const idsEnviados = new Set(rows.map((r) => Number(r.id)));
+      const idsPrevios = [...indice.porId.keys()];
+      const idsBorradosAhora = idsPrevios.filter((id) => !idsEnviados.has(id));
       // Este PUT ya pasó el control de revisión: lo que el admin omitió se borra,
       // aunque el mensajero haya tocado esos pedidos después.
       await replaceAllOrders(rows);
+      if (idsBorradosAhora.length) await recordarIdsPedidosBorrados(idsBorradosAhora);
+      await recordarMaxIdPedidoUsado([...idsPrevios, ...idsEnviados, ...idsBorradosAhora]);
       const idsVigentes = [...idsEnviados];
       await setMeta('order_index', JSON.stringify(idsVigentes));
       await podarRutasMensajeros(idsVigentes);
-      const nextRev = Math.max(
-        Number.isFinite(clientRev) && clientRev > 0 ? Math.floor(clientRev) : 0,
-        lastRev + 1
-      );
+      const nextRev = lastRev + 1;
       await setMeta('orders_client_rev_v1', String(nextRev));
       await marcarCatalogoAdminActualizado();
-      res.json(
-        await buildOrdersResponseForUser(req.user, {
-          clientRevision: nextRev,
-        })
-      );
+      res.json(await buildOrdersResponseForUser(req.user, await extrasCatalogoPedidos()));
     });
   })
 );
