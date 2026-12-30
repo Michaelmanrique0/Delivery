@@ -2836,44 +2836,86 @@ function unirDigitosTelefonoSeparados(texto) {
   let prev = '';
   while (unido !== prev) {
     prev = unido;
-    unido = unido.replace(/(\d)[\s.\-()]+(\d)/g, '$1$2');
+    // El espacio, el punto y los paréntesis unen un mismo celular.
+    // El guión no se une aquí: separa dos números, como en 321 9740464 - 322 8891241.
+    unido = unido.replace(/(\d)[\s.()]+(\d)/g, '$1$2');
   }
   return unido;
 }
 
-function digitosTelefonoEncontrados(raw) {
-  const s = unirDigitosTelefonoSeparados(String(raw || '').trim());
-  if (!s) return [];
-  const matches = s.match(/\d{7,}/g) || [];
-  const out = [];
-  for (const m of matches) {
-    let d = String(m || '').replace(/\D/g, '');
-    while (d.startsWith('57') && d.length > LONGITUD_TELEFONO_LOCAL) d = d.slice(2);
-    if (d.length >= 7 && d.length <= 15) out.push(d);
+function normalizarCandidatoTelefono(digitos) {
+  let d = String(digitos || '').replace(/\D/g, '');
+  if (!d) return '';
+  while (d.startsWith('57') && d.length > LONGITUD_TELEFONO_LOCAL) d = d.slice(2);
+  return d;
+}
+
+function emitirCandidatoTelefono(candidatos, digitos) {
+  const d = normalizarCandidatoTelefono(digitos);
+  if (!d) return;
+  if (d.length > LONGITUD_TELEFONO_LOCAL && d.length % LONGITUD_TELEFONO_LOCAL === 0) {
+    for (let i = 0; i < d.length; i += LONGITUD_TELEFONO_LOCAL) {
+      candidatos.push(d.slice(i, i + LONGITUD_TELEFONO_LOCAL));
+    }
+    return;
   }
-  return out;
+  candidatos.push(d);
+}
+
+function partirCandidatosTelefono(raw) {
+  const texto = String(raw || '').replace(/[\u00A0\u202F\u2007\u2009]/g, ' ').trim();
+  if (!texto) return [];
+  // Cualquier signo entre dígitos (punto, coma, punto y coma, paréntesis, guión, etc.)
+  // solo separa cifras: se juntan hasta armar cada celular.
+  const grupos = texto.match(/\d+/g) || [];
+  const candidatos = [];
+  let acumulado = '';
+  const cerrarAcumulado = () => {
+    if (!acumulado) return;
+    emitirCandidatoTelefono(candidatos, acumulado);
+    acumulado = '';
+  };
+  for (const grupo of grupos) {
+    if (!grupo) continue;
+    if (!acumulado) {
+      const solo = normalizarCandidatoTelefono(grupo);
+      if (solo.length === LONGITUD_TELEFONO_LOCAL) {
+        candidatos.push(solo);
+        continue;
+      }
+      if (grupo.length > LONGITUD_TELEFONO_LOCAL && normalizarCandidatoTelefono(grupo).length % LONGITUD_TELEFONO_LOCAL === 0) {
+        emitirCandidatoTelefono(candidatos, grupo);
+        continue;
+      }
+      acumulado = grupo;
+      continue;
+    }
+    const junto = acumulado + grupo;
+    const normalizado = normalizarCandidatoTelefono(junto);
+    if (normalizado.length === LONGITUD_TELEFONO_LOCAL) {
+      candidatos.push(normalizado);
+      acumulado = '';
+      continue;
+    }
+    if (normalizado.length < LONGITUD_TELEFONO_LOCAL) {
+      acumulado = junto;
+      continue;
+    }
+    cerrarAcumulado();
+    const solo = normalizarCandidatoTelefono(grupo);
+    if (solo.length === LONGITUD_TELEFONO_LOCAL) candidatos.push(solo);
+    else acumulado = grupo;
+  }
+  cerrarAcumulado();
+  return candidatos;
+}
+
+function digitosTelefonoEncontrados(raw) {
+  return partirCandidatosTelefono(raw).filter((d) => d.length >= 7 && d.length <= 15);
 }
 
 function normalizarTelefonosDesdeTexto(raw) {
-  const s = unirDigitosTelefonoSeparados(String(raw || '').trim());
-  if (!s) return [];
-
-  const bloques = [];
-  const matches = s.match(/\d{7,}/g) || [];
-  for (const m of matches) {
-    const t = String(m || '').replace(/\D/g, '');
-    if (t.length < 7) continue;
-    if (t.length >= 14 && t.length % 10 === 0) {
-      for (let i = 0; i < t.length; i += 10) bloques.push(t.slice(i, i + 10));
-      continue;
-    }
-    if (t.length >= 14 && t.length % 12 === 0) {
-      for (let i = 0; i < t.length; i += 12) bloques.push(t.slice(i, i + 12));
-      continue;
-    }
-    bloques.push(t);
-  }
-  return uniquificarTelefonosLista(bloques);
+  return uniquificarTelefonosLista(partirCandidatosTelefono(raw));
 }
 
 function telefonosDesdeCampoEdicion(texto) {
@@ -3545,15 +3587,15 @@ function extraerCamposPedido(bloque) {
     ),
     // Sin dos puntos: "📲 Número de celular\n3018284151"
     new RegExp(
-      `📲\\s*(?:N[uú]mero\\s+de\\s+celular|Celular|Tel[ée]fono|WhatsApp|M[oó]vil)?\\s*\\n+\\s*([\\d\\s+().\\n-]{7,})`,
+      `📲\\s*(?:N[uú]mero\\s+de\\s+celular|Celular|Tel[ée]fono|WhatsApp|M[oó]vil)?\\s*\\n+\\s*([^\\n]{7,})`,
       'iu'
     ),
     new RegExp(
-      `📲\\s*(?:N[uú]mero\\s+de\\s+celular|Celular|Tel[ée]fono)?\\s+([\\d\\s+().-]{7,})`,
+      `📲\\s*(?:N[uú]mero\\s+de\\s+celular|Celular|Tel[ée]fono)?\\s+([^\\n]{7,})`,
       'iu'
     ),
     /(?:Tel[ée]fono|N[uú]mero\s+de\s+celular|Celular|WhatsApp|M[oó]vil)[^:\n]*:\s*([^\n]+)/i,
-    /(?:N[uú]mero\s+de\s+celular|Celular|Tel[ée]fono)\b\s*\n+\s*([\d\s+().-]{7,})/i,
+    /(?:N[uú]mero\s+de\s+celular|Celular|Tel[ée]fono)\b\s*\n+\s*([^\n]{7,})/i,
   ];
   for (const re of telPatrones) {
     const m = b.match(re);
@@ -6046,7 +6088,7 @@ function asegurarModalEditarPedido() {
         <input id="editarPedidoNumero" type="number" inputmode="numeric" min="1" step="1" class="modal-editar-pedido-input">
         <label class="modal-editar-pedido-label" for="editarPedidoNombre">Nombre</label>
         <input id="editarPedidoNombre" type="text" autocomplete="name" class="modal-editar-pedido-input">
-        <label class="modal-editar-pedido-label" for="editarPedidoTelefono">Teléfono (10 dígitos; si hay dos, sepáralos con un guión)</label>
+        <label class="modal-editar-pedido-label" for="editarPedidoTelefono">Teléfono (10 dígitos; espacios y signos como . , ; ( ) - se ignoran)</label>
         <textarea id="editarPedidoTelefono" class="modal-editar-pedido-textarea" rows="2" inputmode="tel" autocomplete="tel" spellcheck="false" placeholder="Ej: 300 6023101 - 317 0775366"></textarea>
         <label class="modal-editar-pedido-label" for="editarPedidoDireccion">Dirección</label>
         <textarea id="editarPedidoDireccion" class="modal-editar-pedido-textarea" rows="3" spellcheck="true" placeholder="Dirección completa del pedido"></textarea>
@@ -6130,7 +6172,7 @@ function guardarEdicionPedido() {
   const tels = telefonosDesdeCampoEdicion(telTexto);
   if (telTexto && !tels.length) {
     mostrarAvisoEnApp(
-      'El teléfono debe quedar con 10 dígitos. El espacio se ignora (ej: 300 6023101 → 3006023101). Si hay dos números, sepáralos con un guión.',
+      'El teléfono debe quedar con 10 dígitos. Espacios y signos como . , ; ( ) - se ignoran (ej: 300.602.3101 → 3006023101). Si hay dos números, sepáralos con un guión u otro signo.',
       'Teléfono'
     );
     return;
