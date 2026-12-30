@@ -4961,10 +4961,9 @@ function crearTarjetaPedido(pedido, index) {
   } else if (etapaActual === 'finalizado') {
     btnRegresarEtapaHtml = `<button type="button" class="btn-info" onclick="marcarRegresarAEnRuta(${index})" style="width:100%;">${uiIcon('rotate-ccw')} Regresar a en ruta</button>`;
   }
-  const btnReactivarCanceladoHtml =
-    adminUi && pedido.cancelado
-      ? `<button class="btn-success" onclick="reactivarPedidoCancelado(${index})">${uiIcon('rotate-ccw')} Reactivar pedido</button>`
-      : '';
+  const btnReactivarCanceladoHtml = pedido.cancelado
+    ? `<button class="btn-info" onclick="reactivarPedidoCancelado(${index})">${uiIcon('rotate-ccw')} Regresar a pendientes</button>`
+    : '';
   const yaNotificadoPendiente =
     !pedido.enCurso &&
     !pedido.entregado &&
@@ -5959,10 +5958,6 @@ function marcarCancelado(index) {
 }
 
 function reactivarPedidoCancelado(index) {
-  if (sesionUsuario && !esSesionAdmin()) {
-    mostrarToast('Solo un administrador puede reactivar pedidos.', 'warning');
-    return;
-  }
   const pedido = pedidos[index];
   if (!pedido || !pedido.cancelado) return;
   pedido.cancelado = false;
@@ -5970,9 +5965,13 @@ function reactivarPedidoCancelado(index) {
   pedido.enCurso = false;
   pedido.llegoDestino = false;
   pedido.posicionPendiente = null;
+  limpiarNotificacionEnCaminoPedido(pedido);
+  vistaPedidosSeleccionadaManual = true;
+  vistaPedidosActual = 'pendientes';
   guardarPedidos();
   renderPedidos();
   actualizarMarcadores();
+  mostrarToast(`Pedido #${pedido.id} regresó a pendientes.`, 'info');
 }
 
 async function eliminarTodos() {
@@ -7115,7 +7114,10 @@ function continuarConSiguientePedidoTrasCierre() {
   const excluir = flujo ? flujo.pedidoId : null;
   limpiarFlujoPostCierrePedido();
   if (excluir == null) return;
-  notificarSiguientePedido(excluir);
+  const cerrado = flujo
+    ? obtenerPedidoPorId(flujo.pedidoId, null, flujo.tiendaId).pedido
+    : null;
+  notificarSiguientePedido(cerrado || excluir);
 }
 
 function ofrecerNotificarClienteTrasCierrePedido() {
@@ -7574,7 +7576,7 @@ async function registrarDevolucionCliente(index, pedidoId, monto, metodo) {
 
   void persistirHistorialTrasCierrePedido(pedido);
   window.setTimeout(() => {
-    notificarSiguientePedido(pedidoId);
+    notificarSiguientePedido(pedido);
   }, 700);
 }
 
@@ -7670,7 +7672,7 @@ async function registrarEntregaConPago(index, pedidoId, datosPago) {
   void persistirHistorialTrasCierrePedido(pedido);
   // Diferir el modal del siguiente pedido para no cancelar la apertura de WhatsApp en móvil.
   window.setTimeout(() => {
-  notificarSiguientePedido(pedidoId);
+  notificarSiguientePedido(pedido);
   }, 700);
 }
 
@@ -8402,35 +8404,61 @@ function cerrarModalFinalizacionEntrega() {
   modal.style.display = 'none';
 }
 
-function obtenerSiguientePedidoActivo(excluirPedidoId) {
+function pedidoCerradoParaSiguiente(excluir) {
+  if (!excluir) return null;
+  if (typeof excluir === 'object') return excluir;
+  const hallado = obtenerPedidoPorId(excluir, null);
+  return hallado && hallado.pedido ? hallado.pedido : null;
+}
+
+function mismoPedidoOperacion(a, b) {
+  if (!a || !b) return false;
+  const sidA = idAlmacenPedido(a);
+  const sidB = idAlmacenPedido(b);
+  if (sidA && sidB) return sidA === sidB;
+  return clavePedido(a) === clavePedido(b);
+}
+
+function obtenerSiguientePedidoActivo(excluir) {
+  const cerrado = pedidoCerradoParaSiguiente(excluir);
   return pedidosVistaOperacion().find((p) =>
     p &&
     !p.cancelado &&
     !p.entregado &&
     !p.enCurso &&
-    Number(p.id) !== Number(excluirPedidoId)
+    !mismoPedidoOperacion(p, cerrado)
   ) || null;
 }
 
-function notificarSiguientePedido(excluirPedidoId) {
-  const siguiente = obtenerSiguientePedidoActivo(excluirPedidoId);
+function idAccionPedido(pedido) {
+  if (!pedido) return 0;
+  return esSesionMensajero() ? idAlmacenPedido(pedido) : Number(pedido.id);
+}
+
+function notificarSiguientePedido(excluir) {
+  const siguiente = obtenerSiguientePedidoActivo(excluir);
   if (!siguiente) return;
-  const indexSiguiente = indicePedidoEnTienda(siguiente.id);
+  const indexSiguiente = pedidos.indexOf(siguiente);
   if (indexSiguiente < 0) return;
+  const idAccion = idAccionPedido(siguiente);
+  const nombreTienda = esSesionMensajero() ? nombreTiendaDePedido(siguiente) : '';
+  const textoPedido = nombreTienda
+    ? `Tu siguiente pedido a entregar es el ${siguiente.id} de ${nombreTienda}.`
+    : `Tu siguiente pedido a entregar es el ${siguiente.id}.`;
 
   mostrarModalDecision({
     titulo: 'Siguiente entrega',
-    texto: `Tu siguiente pedido a entregar es el ${siguiente.id}.`,
+    texto: textoPedido,
     textoConfirmar: pedidoSinTelefonoParaNotificar(siguiente) ? 'Enrutar' : 'Notificar al cliente',
     claseConfirmar: pedidoSinTelefonoParaNotificar(siguiente) ? 'btn-route' : 'btn-notify',
     mostrarSecundario: false,
     textoCancelar: 'Cerrar',
     onConfirmar: () => {
       if (pedidoSinTelefonoParaNotificar(siguiente)) {
-        enrutarConApps(indexSiguiente, siguiente.id);
+        enrutarConApps(indexSiguiente, idAccion);
         return;
       }
-      void notificarEnCamino(indexSiguiente, siguiente.id, {
+      void notificarEnCamino(indexSiguiente, idAccion, {
         abrirEnrutarDespues: true,
         directoWhatsApp: true,
         forzarReenvio: true,
