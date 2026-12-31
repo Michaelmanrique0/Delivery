@@ -1423,6 +1423,52 @@ html.dark .pedido.cancelado .pedido-numero {
   background: rgba(146, 64, 14, 0.1);
 }
 
+.banner-pedidos-coincidentes {
+  margin: 0 0 1rem;
+}
+
+.banner-pedidos-coincidentes-caja {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid #c4b5fd;
+  background: #f5f3ff;
+  color: #4c1d95;
+}
+
+.banner-pedidos-coincidentes-titulo {
+  margin: 0 0 8px;
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+
+.banner-pedidos-coincidentes-lista {
+  margin: 0;
+  padding-left: 1.15rem;
+  font-size: 0.9rem;
+  line-height: 1.45;
+}
+
+.banner-pedidos-coincidentes-lista li + li {
+  margin-top: 4px;
+}
+
+.pedido-coincidencias {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f5f3ff;
+  color: #5b21b6;
+  font-size: 0.82rem;
+  line-height: 1.4;
+}
+
+html.dark .banner-pedidos-coincidentes-caja,
+html.dark .pedido-coincidencias {
+  background: #2e1065;
+  border-color: #6d28d9;
+  color: #ddd6fe;
+}
+
 .config-check--destacado {
   margin-bottom: 0.85rem;
   padding: 0.65rem 0.75rem;

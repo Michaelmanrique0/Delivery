@@ -1,5 +1,5 @@
 /* Red primero; si no hay internet, la última copia guardada de la app. */
-const CACHE_NAME = 'delivery-shell-v25';
+const CACHE_NAME = 'delivery-shell-v27';
 
 function respuestaCacheable(res) {
   if (!res) return false;

@@ -3087,6 +3087,201 @@ function actualizarBannerAvisosTelefono() {
     .join('');
 }
 
+const UMBRAL_M_MISMA_UBICACION = 30;
+const ASPECTOS_COINCIDENCIA_PEDIDO = ['nombre', 'teléfono', 'dirección', 'ubicación'];
+
+function normalizarTextoComparacionPedido(valor) {
+  return String(valor || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+function coordsComparacionPedido(pedido) {
+  if (pedidoTieneCoordsValidas(pedido)) {
+    return { lat: Number(pedido.coords.lat), lng: Number(pedido.coords.lng) };
+  }
+  const extraidas = pedido && pedido.mapUrl ? extraerCoordenadas(pedido.mapUrl) : null;
+  if (extraidas && estaEnZonaOperacion(extraidas)) return extraidas;
+  return null;
+}
+
+function etiquetaPedidoCoincidencia(pedido) {
+  if (!pedido) return '';
+  if (esSesionMensajero()) return `${nombreTiendaDePedido(pedido)} #${pedido.id}`;
+  return `#${pedido.id}`;
+}
+
+function listarEtiquetasPedidosCoincidencia(lista) {
+  const etiquetas = (lista || []).map(etiquetaPedidoCoincidencia).filter(Boolean);
+  if (etiquetas.length <= 1) return etiquetas[0] || '';
+  if (etiquetas.length === 2) return `${etiquetas[0]} y ${etiquetas[1]}`;
+  return `${etiquetas.slice(0, -1).join(', ')} y ${etiquetas[etiquetas.length - 1]}`;
+}
+
+function listarAspectosCoincidencia(aspectos) {
+  const lista = ASPECTOS_COINCIDENCIA_PEDIDO.filter((a) => (aspectos || []).includes(a));
+  if (lista.length <= 1) return lista[0] || '';
+  if (lista.length === 2) return `${lista[0]} y ${lista[1]}`;
+  return `${lista.slice(0, -1).join(', ')} y ${lista[lista.length - 1]}`;
+}
+
+function pedidosParaCompararCoincidencias() {
+  return pedidosVistaOperacion().filter((p) => p && !p.cancelado);
+}
+
+function agruparPedidosPorClaveCoincidencia(lista, claveDePedido) {
+  const mapa = new Map();
+  for (const pedido of lista) {
+    const claves = claveDePedido(pedido);
+    for (const clave of claves) {
+      if (!clave) continue;
+      if (!mapa.has(clave)) mapa.set(clave, []);
+      mapa.get(clave).push(pedido);
+    }
+  }
+  return [...mapa.values()].filter((grupo) => grupo.length >= 2);
+}
+
+function agruparPedidosPorUbicacionCoincidente(lista) {
+  const conCoords = lista
+    .map((pedido) => ({ pedido, coords: coordsComparacionPedido(pedido) }))
+    .filter((item) => item.coords);
+  const parent = conCoords.map((_, i) => i);
+  const find = (i) => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+  const union = (a, b) => {
+    a = find(a);
+    b = find(b);
+    if (a !== b) parent[b] = a;
+  };
+  for (let i = 0; i < conCoords.length; i++) {
+    for (let j = i + 1; j < conCoords.length; j++) {
+      const d = distanciaMetrosEntreCoords(
+        conCoords[i].coords.lat,
+        conCoords[i].coords.lng,
+        conCoords[j].coords.lat,
+        conCoords[j].coords.lng
+      );
+      if (d <= UMBRAL_M_MISMA_UBICACION) union(i, j);
+    }
+  }
+  const grupos = new Map();
+  for (let i = 0; i < conCoords.length; i++) {
+    const raiz = find(i);
+    if (!grupos.has(raiz)) grupos.set(raiz, []);
+    grupos.get(raiz).push(conCoords[i].pedido);
+  }
+  return [...grupos.values()].filter((grupo) => grupo.length >= 2);
+}
+
+function claveGrupoCoincidencia(grupo) {
+  return grupo
+    .map((p) => clavePedido(p))
+    .filter(Boolean)
+    .sort()
+    .join('|');
+}
+
+function detectarCoincidenciasPedidos() {
+  const lista = pedidosParaCompararCoincidencias();
+  const gruposPorClave = new Map();
+  const agregarGrupo = (grupo, aspecto) => {
+    const unicos = [];
+    const vistos = new Set();
+    for (const pedido of grupo) {
+      const clave = clavePedido(pedido);
+      if (!clave || vistos.has(clave)) continue;
+      vistos.add(clave);
+      unicos.push(pedido);
+    }
+    if (unicos.length < 2) return;
+    unicos.sort((a, b) => Number(a.id) - Number(b.id) || String(idTiendaPedido(a)).localeCompare(String(idTiendaPedido(b))));
+    const clave = claveGrupoCoincidencia(unicos);
+    if (!gruposPorClave.has(clave)) {
+      gruposPorClave.set(clave, { pedidos: unicos, aspectos: [] });
+    }
+    const actual = gruposPorClave.get(clave);
+    if (!actual.aspectos.includes(aspecto)) actual.aspectos.push(aspecto);
+  };
+
+  for (const grupo of agruparPedidosPorClaveCoincidencia(lista, (p) => {
+    const nombre = normalizarTextoComparacionPedido(p.nombre);
+    return nombre && nombre !== 'no especificado' ? [`n:${nombre}`] : [];
+  })) {
+    agregarGrupo(grupo, 'nombre');
+  }
+  for (const grupo of agruparPedidosPorClaveCoincidencia(lista, (p) =>
+    obtenerTelefonosPedido(p).map((tel) => `t:${tel}`)
+  )) {
+    agregarGrupo(grupo, 'teléfono');
+  }
+  for (const grupo of agruparPedidosPorClaveCoincidencia(lista, (p) => {
+    const dir = normalizarTextoComparacionPedido(p.direccion);
+    return dir && dir !== 'no especificada' ? [`d:${dir}`] : [];
+  })) {
+    agregarGrupo(grupo, 'dirección');
+  }
+  for (const grupo of agruparPedidosPorUbicacionCoincidente(lista)) {
+    agregarGrupo(grupo, 'ubicación');
+  }
+
+  const grupos = [...gruposPorClave.values()].map((g) => ({
+    pedidos: g.pedidos,
+    aspectos: ASPECTOS_COINCIDENCIA_PEDIDO.filter((a) => g.aspectos.includes(a)),
+  }));
+  grupos.sort((a, b) => Number(a.pedidos[0].id) - Number(b.pedidos[0].id));
+
+  const porClave = new Map();
+  for (const grupo of grupos) {
+    for (const pedido of grupo.pedidos) {
+      const clave = clavePedido(pedido);
+      if (!porClave.has(clave)) porClave.set(clave, []);
+      const otros = grupo.pedidos.filter((p) => clavePedido(p) !== clave);
+      porClave.get(clave).push({ otros, aspectos: grupo.aspectos });
+    }
+  }
+  return { grupos, porClave };
+}
+
+function htmlCoincidenciasPedido(pedido, coincidencias) {
+  const clave = clavePedido(pedido);
+  const items = coincidencias && clave ? coincidencias.porClave.get(clave) : null;
+  if (!items || !items.length) return '';
+  const lineas = items.map((item) => {
+    const otros = listarEtiquetasPedidosCoincidencia(item.otros);
+    const aspectos = listarAspectosCoincidencia(item.aspectos);
+    return `Coincide con ${otros} en ${aspectos}.`;
+  });
+  return `<div class="pedido-coincidencias">${lineas.map((t) => escapeHtmlTexto(t)).join('<br>')}</div>`;
+}
+
+function actualizarBannerPedidosCoincidentes(coincidencias) {
+  const host = document.getElementById('bannerPedidosCoincidentes');
+  if (!host) return;
+  const datos = coincidencias || detectarCoincidenciasPedidos();
+  if (!datos.grupos.length) {
+    host.style.display = 'none';
+    host.innerHTML = '';
+    return;
+  }
+  host.style.display = 'block';
+  host.innerHTML =
+    '<div class="banner-pedidos-coincidentes-caja">' +
+    '<p class="banner-pedidos-coincidentes-titulo">Pedidos con datos iguales</p>' +
+    '<ul class="banner-pedidos-coincidentes-lista">' +
+    datos.grupos
+      .map((grupo) => {
+        const pedidosTxt = listarEtiquetasPedidosCoincidencia(grupo.pedidos);
+        const aspectos = listarAspectosCoincidencia(grupo.aspectos);
+        return `<li>Pedidos ${escapeHtmlTexto(pedidosTxt)} coinciden en ${escapeHtmlTexto(aspectos)}.</li>`;
+      })
+      .join('') +
+    '</ul></div>';
+}
+
 function descartarAvisoTelefonoPedido(pedidoId) {
   const pedido = pedidoVistaPorId(pedidoId);
   if (!pedido) return;
@@ -4447,48 +4642,11 @@ function pedidoTieneCoordsValidas(p) {
   );
 }
 
-function distanciaMetrosHaversine(a, b) {
-  if (!a || !b) return Infinity;
-  const lat1 = Number(a.lat), lon1 = Number(a.lng);
-  const lat2 = Number(b.lat), lon2 = Number(b.lng);
-  if (!Number.isFinite(lat1) || !Number.isFinite(lon1) || !Number.isFinite(lat2) || !Number.isFinite(lon2)) return Infinity;
-  const R = 6371000;
-  const toRad = (x) => (x * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLon = toRad(lon2 - lon1);
-  const s1 = Math.sin(dLat / 2);
-  const s2 = Math.sin(dLon / 2);
-  const c = s1 * s1 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * s2 * s2;
-  return 2 * R * Math.asin(Math.min(1, Math.sqrt(c)));
-}
-
-function idsPedidosConCoordsMuyPegadas(lista, umbralMetros) {
-  const out = new Set();
-  const items = (Array.isArray(lista) ? lista : [])
-    .filter((p) => p && !p.cancelado && pedidoTieneCoordsValidas(p))
-    .map((p) => ({ id: Number(p.id), coords: { lat: Number(p.coords.lat), lng: Number(p.coords.lng) } }))
-    .filter((x) => Number.isFinite(x.id));
-  for (let i = 0; i < items.length; i++) {
-    for (let j = i + 1; j < items.length; j++) {
-      const d = distanciaMetrosHaversine(items[i].coords, items[j].coords);
-      if (d <= umbralMetros) {
-        out.add(items[i].id);
-        out.add(items[j].id);
-      }
-    }
-  }
-  return out;
-}
-
-function pedidoNecesitaCorregirLinkMaps(p, opts = {}) {
+function pedidoNecesitaCorregirLinkMaps(p) {
   if (!p || p.cancelado) return false;
   const url = String(p.mapUrl || '').trim();
   if (!url) return false;
-  const idsPegadas = opts && opts.idsPegadas instanceof Set ? opts.idsPegadas : null;
-  if (pedidoTieneCoordsValidas(p)) {
-    if (idsPegadas && idsPegadas.has(Number(p.id))) return true;
-    return false;
-  }
+  if (pedidoTieneCoordsValidas(p)) return false;
   const ext = extraerCoordenadas(url);
   return !ext;
 }
@@ -4498,9 +4656,7 @@ function renderPanelLinksMapsPendientes() {
   const host = document.getElementById('mapLinksPendientesLista');
   if (!panel || !host) return;
 
-  const UMBRAL_COORDS_MUY_PEGADAS_M = 30;
-  const idsPegadas = idsPedidosConCoordsMuyPegadas(pedidosVistaOperacion(), UMBRAL_COORDS_MUY_PEGADAS_M);
-  const pendientes = pedidosVistaOperacion().filter((p) => pedidoNecesitaCorregirLinkMaps(p, { idsPegadas }));
+  const pendientes = pedidosVistaOperacion().filter((p) => pedidoNecesitaCorregirLinkMaps(p));
   if (!pendientes.length) {
     panel.style.display = 'none';
     host.innerHTML = '';
@@ -4630,6 +4786,7 @@ function renderPedidos() {
     programarAjusteAltoMapa();
     programarActualizacionFabNavegacion();
     actualizarBannerAvisosTelefono();
+    actualizarBannerPedidosCoincidentes();
     return;
   }
 
@@ -4725,6 +4882,7 @@ function renderPedidos() {
   programarAjusteAltoMapa();
   programarActualizacionFabNavegacion();
   actualizarBannerAvisosTelefono();
+  actualizarBannerPedidosCoincidentes();
 }
 
 function cambiarVistaPedidos(vista) {
@@ -5083,6 +5241,7 @@ function crearTarjetaPedido(pedido, index) {
       </button><br>
       <strong class="pedido-etiqueta-productos">Productos:</strong><div class="pedido-productos-lista">${htmlProductosPedidoMultilinea(pedido)}</div><div class="pedido-fila-valor"><strong>Valor:</strong> $${valorFormato}${pedido.valorModificado ? ' <span class="pedido-valor-modificado">(modificado)</span>' : ''}</div>
     </div>
+    ${htmlCoincidenciasPedido(pedido, detectarCoincidenciasPedidos())}
     ${
       adminUi
         ? `<div class="pedido-asignacion"><label class="pedido-asignacion-label" for="asignSel_${idAlmacenPedido(pedido)}">${uiIcon('bike')} Asignar a mensajero</label><select id="asignSel_${idAlmacenPedido(pedido)}" class="pedido-asignacion-select" data-asign-pedido-id="${idAlmacenPedido(pedido)}" data-prev-value="${escapeHtmlAttr(String(pedido.assignedTo || ''))}" onchange="asignarPedidoDesdeSelect(this)">${htmlOpcionesMensajerosSelect(pedido)}</select></div>`
